@@ -1,0 +1,67 @@
+# Testing and support
+
+What is tested, how to run it, and which versions it runs against.
+
+## The suites
+
+`rebar3 eunit` needs nothing installed: unit tests and PropEr round trips for
+every type in both wire formats, byte for byte tests of every protocol message
+against the documented format, framing properties that cut a stream at every
+byte and require it back whole, and SCRAM tampering properties stated over every
+byte position rather than as a few examples. The protocol round trips do not
+compare an encoder against itself: frontend messages are read back by a separate
+reader written from the same documentation, and backend messages are built by a
+separate writer.
+
+`rebar3 ct` needs a PostgreSQL:
+
+```
+docker compose -f test/docker-compose.yml up -d
+rebar3 ct
+docker compose -f test/docker-compose.yml down -v
+```
+
+- **differential** - every type against `pg_types` as a black box oracle *and*
+  against PostgreSQL as the judge, in both wire formats
+- **round trip** - the same corpus through minato's own connection and pool, as
+  a bound parameter and as a column of a real table
+- **properties** - result sets of any size, any number of parameters, nulls in
+  any position, UTF-8 of any content, `bytea` of any size, tuples against maps,
+  prepared against unprepared
+- **authentication** - the whole SASL exchange over a real socket, including
+  recomputing the verifier PostgreSQL stored in `pg_authid`
+- **TLS** - a verified handshake against a second server with `ssl=on`, whose
+  certificate authority it generates at start up so no key is in this
+  repository, a certificate for another host refused, and `pg_stat_ssl` asked
+  whether the session is really encrypted
+- **soak** - concurrent workers checking their own answers, with backends killed
+  underneath them, and the pool measured at rest afterwards
+- **PgBouncer** - the same paths through a pooler in transaction mode, with
+  and without it following named statements, and which backend answered
+
+CI runs all of it on OTP 28 and 29, and the Common Test suites again on each
+supported PostgreSQL.
+
+## Supported versions
+
+| | tested | |
+| --- | --- | --- |
+| PostgreSQL | 14, 15, 16, 17, 18 | every Common Test suite passes on each; 17 is what the compose file starts by default |
+| Erlang/OTP | 28, 29 | |
+| PgBouncer | 1.26, transaction mode | see [the configuration guide](configuration.md#pgbouncer-and-connection-poolers) for what does not cross a pooler |
+
+`MINATO_PG_TAG` picks the server the compose file starts, and a server will not
+open the data directory of another major, hence the `down -v`:
+
+```
+docker compose -f test/docker-compose.yml down -v
+MINATO_PG_TAG=14 docker compose -f test/docker-compose.yml up -d
+```
+
+PostgreSQL 13 and older are past their end of life and are not tested.
+
+## OTP
+
+Build and test on OTP 28 or later. OTP 29 is the intended floor for released
+versions; the `minimum_otp_vsn` gate reads `28` because the pre-push checklist
+runs `elp lint` and `elp eqwalize-all` and ELP publishes no OTP 29 binary.
