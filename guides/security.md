@@ -270,11 +270,28 @@ each of those prints `#Fun<...>` where the secret would be. Pools, listeners
 and connections hold them the same way. The application environment itself
 still holds what `sys.config` gave it.
 
+**A private key never comes back in an error.** `ssl` refuses an option by
+repeating it, so a PEM string put where `key` wants DER would come back in
+`{error, {tls, _}}`, in the `connect_failed` warning and in the telemetry
+event, once per reconnect. A key or certificate that does not decode is
+worse: `ssl` crashes on it, and the crash report holds the options. So a `key`
+or `cert` in `ssl_options`, alone or in `certs_keys`, is checked before anything
+is opened: a certificate has to decode, and a key has to be one `ssl` can sign
+with, which rules out an x25519 or x448 key and an engine or `sign_fun` key of
+an algorithm `ssl` does not use one for. One that is not is
+`{invalid_option, ssl_options}`. An option `ssl` refuses comes back as
+`{tls, {options, Name}}`, or `{tls, {options, {Name, Why}}}` for a file it
+could not read, and a crash of the TLS connection process as `{tls, crashed}`:
+the option's name, never its value.
+
 What `ssl` is handed it is handed as given, and what `ssl` reports is its own.
-On OTP 28 the supervisor of each TLS connection prints the options the
-connection was started with in its progress report, so a node logging at
-`debug` writes an `srp_identity` given in `ssl_options` there. OTP 29 does not
-print them.
+On OTP 28 the supervisor of each TLS connection logs, at `info`, a progress
+report holding the options as given to `ssl`: an inline `key` or `certs_keys`
+key, an engine key's `key_id` and `password`, and an `srp_identity`. A node
+logging at `info` writes the private key there once for each connection
+opened. On OTP 28 give the key as `keyfile`, with its `password`: the report
+then holds only the path, and `ssl` keeps the password as a fun. OTP 29 does
+not print them.
 
 This is hygiene for logs and reports, not a security boundary. Anyone who can
 run code on the node, from a remote shell or otherwise, can still read the

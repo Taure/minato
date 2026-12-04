@@ -474,8 +474,11 @@ asked for are a session the caller believes it has.
 `ssl_options` is a list of options, in which `verify` is `verify_peer` or
 `verify_none`, the handshake is not paused with `{handshake, hello}`, and no
 session is kept for another connection or resumed from one: `reuse_sessions`
-is `false`, `session_tickets` is `disabled`, and there is no `reuse_session`
-or `use_ticket`; and `connect_timeout`, `timeout` and `cancel_timeout` are
+is `false`, `session_tickets` is `disabled`, there is no `reuse_session`
+or `use_ticket`, a `key` or `cert`, given alone or in `certs_keys`, is one
+`m:ssl` can use: a certificate that decodes, and a key that decodes or names an
+algorithm `m:ssl` signs with, and there is no `receiver_spawn_opts` or
+`sender_spawn_opts`; and `connect_timeout`, `timeout` and `cancel_timeout` are
 each a number of milliseconds, an integer that is not negative, or `infinity`.
 
 Anything else answers `{error, {invalid_option, Key}}` for the first key that
@@ -561,6 +564,16 @@ tls_shaped([{session_tickets, Tickets} | Rest]) ->
     Tickets =:= disabled andalso tls_shaped(Rest);
 tls_shaped([{Resumes, _Session} | _Rest]) when Resumes =:= reuse_session; Resumes =:= use_ticket ->
     false;
+tls_shaped([{key, Key} | Rest]) ->
+    usable_key(Key) andalso tls_shaped(Rest);
+tls_shaped([{cert, Cert} | Rest]) ->
+    decodes_certs(Cert) andalso tls_shaped(Rest);
+tls_shaped([{certs_keys, Pairs} | Rest]) ->
+    usable_pairs(Pairs) andalso tls_shaped(Rest);
+tls_shaped([{Spawn, _Opts} | _Rest]) when
+    Spawn =:= receiver_spawn_opts; Spawn =:= sender_spawn_opts
+->
+    false;
 tls_shaped([{Name, _Value} | Rest]) when is_atom(Name) ->
     tls_shaped(Rest);
 tls_shaped([Name | Rest]) when is_atom(Name) ->
@@ -569,6 +582,73 @@ tls_shaped([]) ->
     true;
 tls_shaped(_NotOptions) ->
     false.
+
+%% `m:ssl` decodes a key or a certificate only once the connection has started,
+%% and one it cannot use crashes the process doing it, with the key in the crash
+%% report. One that is not even the right shape comes back in the error. Either
+%% way the bytes of a private key reach a log, once per reconnect, so a key `m:ssl`
+%% could not sign with is refused here, by name and without its value, before it
+%% is handed over.
+%%
+%% Decoding is not enough. A PKCS #8 key of an algorithm `m:public_key` has no
+%% record for, x25519 or x448, decodes to the envelope it came in; an engine key
+%% is used for RSA, ECDSA and DSA only; and a `sign_fun` key has to name one of
+%% the groups `m:ssl` sorts keys into. Those lists are `m:ssl`'s, so an algorithm
+%% it adds is refused here until it is added below, which is the safe way round.
+-spec usable_key(term()) -> boolean().
+usable_key({Type, Der}) when
+    is_binary(Der),
+    (Type =:= 'RSAPrivateKey' orelse Type =:= 'DSAPrivateKey' orelse
+        Type =:= 'ECPrivateKey' orelse Type =:= 'PrivateKeyInfo')
+->
+    try public_key:der_decode(Type, Der) of
+        Envelope when is_tuple(Envelope), element(1, Envelope) =:= 'PrivateKeyInfo' -> false;
+        _Key -> true
+    catch
+        _Class:_Reason -> false
+    end;
+usable_key(#{algorithm := Algorithm, engine := _Engine, key_id := _Id}) ->
+    Algorithm =:= rsa orelse Algorithm =:= ecdsa orelse Algorithm =:= dss;
+usable_key(#{algorithm := Algorithm, sign_fun := Sign}) when is_function(Sign) ->
+    lists:member(Algorithm, [eddsa, ecdsa, rsa_pss_pss, rsa, mldsa, slhdsa, dsa]);
+usable_key(_NotAKey) ->
+    false.
+
+-spec decodes_certs(term()) -> boolean().
+decodes_certs(Der) when is_binary(Der) ->
+    decodes_cert(Der);
+decodes_certs([_ | _] = Ders) ->
+    each_decodes(Ders);
+decodes_certs(_NotCerts) ->
+    false.
+
+-spec each_decodes(term()) -> boolean().
+each_decodes([Der | Rest]) -> decodes_cert(Der) andalso each_decodes(Rest);
+each_decodes([]) -> true;
+each_decodes(_Improper) -> false.
+
+-spec decodes_cert(term()) -> boolean().
+decodes_cert(Der) when is_binary(Der) ->
+    try public_key:pkix_decode_cert(Der, otp) of
+        _Cert -> true
+    catch
+        _Class:_Reason -> false
+    end;
+decodes_cert(_NotDer) ->
+    false.
+
+-spec usable_pairs(term()) -> boolean().
+usable_pairs([#{} = Pair | Rest]) -> usable_pair(Pair) andalso usable_pairs(Rest);
+usable_pairs([]) -> true;
+usable_pairs(_NotPairs) -> false.
+
+-spec usable_pair(#{term() => term()}) -> boolean().
+usable_pair(#{key := Key} = Pair) ->
+    usable_key(Key) andalso usable_pair(maps:remove(key, Pair));
+usable_pair(#{cert := Cert} = Pair) ->
+    decodes_certs(Cert) andalso usable_pair(maps:remove(cert, Pair));
+usable_pair(#{}) ->
+    true.
 
 -doc false.
 %% Whether these options send everything unencrypted to another machine without
@@ -1563,7 +1643,7 @@ answered({ok, accepted, _Rest}, {Transport, Socket} = Plain, Host, Deadline, Opt
     Options = tls_options(Host, Opts),
     case upgraded(Plain, Options, left(Deadline)) of
         {ok, Upgraded} -> named(Upgraded, Plain, server_name(Host), Options);
-        {error, Reason} -> closing(Transport, Socket, {tls, Reason})
+        {error, Reason} -> closing(Transport, Socket, {tls, refused_tls(Reason)})
     end;
 answered({ok, _Refused, _Rest}, {Transport, Socket}, _Host, _Deadline, _Opts) ->
     closing(Transport, Socket, tls_refused);
@@ -1577,10 +1657,37 @@ handle(#conn{plain = {minato_socket, Socket}}) ->
 -spec upgraded(plain_socket(), [ssl:tls_client_option()], timeout()) ->
     {ok, ssl:sslsocket()} | {error, term()}.
 upgraded({_Transport, Socket}, Options, Timeout) ->
-    case ssl:connect(Socket, Options, Timeout) of
+    try ssl:connect(Socket, Options, Timeout) of
         {ok, Upgraded} -> {ok, Upgraded};
         {error, Reason} -> {error, Reason}
+    catch
+        exit:_Crashed -> {error, crashed};
+        _Class:_Raised -> {error, options}
     end.
+
+%% `m:ssl` refuses an option by repeating it, and for `key`, `password` or
+%% `certs_keys` what it repeats is the secret. Only the option's name is kept.
+%% Any other reason is kept only if it is known to hold no option, an alert from
+%% the server or an atom, and otherwise only by the name it starts with.
+%% A crash of the connection process is caught above for the same reason: its
+%% reason holds the arguments of the call that crashed, which are the options.
+%% An option `m:ssl` raises on in the caller is caught with it, so the plain
+%% socket is closed rather than left open, once per retry of a listener.
+-spec refused_tls(term()) -> term().
+refused_tls({options, {Name, _Value, {error, Why}}}) when is_atom(Name), is_atom(Why) ->
+    {options, {Name, Why}};
+refused_tls({options, Refused}) when is_tuple(Refused), is_atom(element(1, Refused)) ->
+    {options, element(1, Refused)};
+refused_tls({options, _Refused}) ->
+    options;
+refused_tls(Reason) when is_atom(Reason) ->
+    Reason;
+refused_tls({tls_alert, {Alert, Description}} = Reason) when is_atom(Alert), is_list(Description) ->
+    Reason;
+refused_tls(Reason) when is_tuple(Reason), tuple_size(Reason) > 0, is_atom(element(1, Reason)) ->
+    element(1, Reason);
+refused_tls(_Reason) ->
+    refused.
 
 -spec new(transport(), socket(), plain_socket(), opts()) -> conn().
 new(Transport, Socket, Plain, Opts) ->
