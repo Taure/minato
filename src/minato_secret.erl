@@ -12,13 +12,40 @@
 %% called, while its environment can still be read. A fun from anywhere else is
 %% the caller's own and is called.
 
--export([seal_options/1, connection/1, revealed/1, password/1]).
+-export([seal_options/1, opened/1, connection/1, revealed/1, inner/1, password/1]).
+
+%% Settings that are numbers or atoms by definition and say nothing secret. They
+%% stay readable in a child spec, which is where somebody looks to see why a
+%% pool did not start. Everything else beside `connection`, a `password` put
+%% at the wrong level, a key spelt wrong, a value of a kind nobody expected, is
+%% sealed, because the options are refused at start and the supervisor prints
+%% them when they are.
+-define(PLAIN, [size, min_size, max_age, max_idle, disconnected]).
 
 -spec seal_options(dynamic()) -> dynamic().
 seal_options(#{connection := #{} = Connection} = Opts) ->
-    Opts#{connection => connection(Connection)};
+    maps:map(fun outer/2, Opts#{connection => connection(Connection)});
 seal_options(Opts) ->
-    Opts.
+    closure(Opts).
+
+%% What `seal_options/1` sealed, opened again by the process it was meant for.
+%% The connection stays sealed: it is opened one secret at a time, when used.
+-spec opened(dynamic()) -> dynamic().
+opened(#{} = Opts) ->
+    maps:map(fun(_Key, Value) -> inner(Value) end, Opts);
+opened(Opts) ->
+    inner(Opts).
+
+-spec outer(term(), dynamic()) -> dynamic().
+outer(connection, Connection) ->
+    Connection;
+outer(Key, Value) when is_integer(Value); is_atom(Value) ->
+    case lists:member(Key, ?PLAIN) of
+        true -> Value;
+        false -> closure(Value)
+    end;
+outer(_Key, Value) ->
+    closure(Value).
 
 -spec connection(minato_conn:opts()) -> minato_conn:opts().
 connection(Connection) ->
@@ -36,6 +63,20 @@ revealed(Sealed) when is_function(Sealed, 0) ->
 revealed(Secret) ->
     Secret.
 
+%% What a closure of this module holds, without calling a fun of anybody else's:
+%% for looking at a value rather than using it.
+-spec inner(dynamic()) -> dynamic().
+inner(Sealed) when is_function(Sealed, 0) ->
+    case erlang:fun_info(Sealed, module) of
+        {module, ?MODULE} ->
+            {env, [Secret]} = erlang:fun_info(Sealed, env),
+            Secret;
+        {module, _Caller} ->
+            Sealed
+    end;
+inner(Value) ->
+    Value.
+
 %% The password as authentication needs it. A fun of the caller's may answer
 %% with a string, which is converted here as a sealed one is, and anything that
 %% is not text raises without the value.
@@ -47,15 +88,23 @@ password(Sealed) ->
         _NotText -> not_text()
     end.
 
+%% A password of any kind is sealed, a fun of the caller's apart, and so is a
+%% key minato does not know: `passwd` or `pass` is somebody's password under a
+%% name the validation is about to refuse, and the refusal is printed. A
+%% password is not converted here: one that is not text is refused by name when
+%% it is used, rather than taking the supervisor down with it.
 -spec sealed(term(), dynamic()) -> dynamic().
-sealed(password, Password) when is_binary(Password) ->
+sealed(password, Password) when is_function(Password, 0) ->
+    Password;
+sealed(password, Password) ->
     closure(Password);
-sealed(password, Password) when is_list(Password) ->
-    closure(text(Password));
-sealed(ssl_options, Options) when is_list(Options) ->
+sealed(ssl_options, Options) ->
     closure(Options);
-sealed(_Key, Value) ->
-    Value.
+sealed(Key, Value) ->
+    case lists:member(Key, minato_conn:options()) of
+        true -> Value;
+        false -> closure(Value)
+    end.
 
 %% A password given as a string is turned into the binary the authentication
 %% code expects here, where a failure can be reported without the password.
@@ -72,6 +121,14 @@ text(Password) ->
 not_text() ->
     error({minato_conn, #{message => password, reason => not_text, data => undefined}}).
 
+%% Sealing what is already sealed would hide the secret one closure deeper than
+%% `revealed/1` looks, so options sealed for the child spec and sealed again by
+%% the process are sealed once.
 -spec closure(term()) -> fun(() -> term()).
+closure(Sealed) when is_function(Sealed, 0) ->
+    case erlang:fun_info(Sealed, module) of
+        {module, ?MODULE} -> Sealed;
+        {module, _Caller} -> fun() -> Sealed end
+    end;
 closure(Secret) ->
     fun() -> Secret end.

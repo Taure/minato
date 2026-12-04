@@ -185,7 +185,12 @@ format_status(Status) ->
 %% never carries the options: they hold the password.
 -spec init({name(), dynamic()}) ->
     {ok, #state{}} | {stop, invalid_connection | {invalid_option, atom()}}.
-init({Name, #{connection := #{user := _} = Connection} = Opts}) ->
+init({Name, Opts}) ->
+    starting(Name, minato_secret:opened(Opts)).
+
+-spec starting(name(), dynamic()) ->
+    {ok, #state{}} | {stop, invalid_connection | {invalid_option, atom()}}.
+starting(Name, #{connection := #{user := _} = Connection} = Opts) ->
     Others = lists:sort(maps:keys(maps:remove(connection, Opts))),
     case {Others, minato_conn:validate(Connection)} of
         {[], ok} ->
@@ -198,7 +203,7 @@ init({Name, #{connection := #{user := _} = Connection} = Opts}) ->
         {[], {error, Reason}} ->
             {stop, Reason}
     end;
-init({_Name, _Opts}) ->
+starting(_Name, _Opts) ->
     {stop, invalid_connection}.
 
 -type request() ::

@@ -217,9 +217,14 @@ The options are also the pool's child spec under `minato_sup`, and a supervisor
 prints its child specs: in its progress report when the pool starts, when a
 pool declared in the application environment fails to start at boot, each time
 a running pool exits abnormally and is restarted, and in
-`sys:get_status(minato_sup)`. The `password`, when given as a binary or a
-string, and `ssl_options`, which can hold a private key, are therefore put in the
-child spec as funs that return them, which print as `#Fun<...>`. The pool keeps
+`sys:get_status(minato_sup)`. The `password`, whatever it is given as unless it
+is a fun of your own, and `ssl_options`, which can hold a private key, are
+therefore put in the child spec as funs that return them, which print as
+`#Fun<...>`. So is anything in `connection` that is not one of its options, a
+`passwd` for one, and anything beside `connection` that is not a number or an
+atom under the name of a pool setting. Options that are not a map with a
+`connection` map at all are put there as one fun. All of these are refused when
+the pool starts, and a refused child is the one a supervisor prints. The pool keeps
 them the same way, so `sys:get_status/1`, a crash report and the processes that
 open connections do not show them either. This keeps them out of logs and
 reports; it is not protection from code running on the node, which can read
@@ -632,15 +637,19 @@ call(Name, Message, Timeout) ->
 %% Options can come from the environment, so anything reaches here. No reason
 %% carries the options themselves: they hold the password.
 -spec init({name(), dynamic()}) -> {ok, #state{}} | {stop, refused()}.
-init({Name, #{connection := #{user := _} = Connection} = Opts}) ->
+init({Name, Opts}) ->
+    starting(Name, minato_secret:opened(Opts)).
+
+-spec starting(name(), dynamic()) -> {ok, #state{}} | {stop, refused()}.
+starting(Name, #{connection := #{user := _} = Connection} = Opts) ->
     case {checked(Opts), minato_conn:validate(Connection)} of
         {{ok, Settings}, ok} -> started(Name, Connection, Settings);
         {{refused, Reason}, _Connection} -> {stop, Reason};
         {_Settings, {error, Reason}} -> {stop, Reason}
     end;
-init({_Name, Opts}) when is_map(Opts) ->
+starting(_Name, Opts) when is_map(Opts) ->
     {stop, invalid_connection};
-init({_Name, _Opts}) ->
+starting(_Name, _Opts) ->
     {stop, invalid_opts}.
 
 -spec checked(opts()) -> {ok, settings()} | {refused, refused()}.

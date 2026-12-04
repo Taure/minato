@@ -144,7 +144,7 @@ the server issued is the whole of the authorisation.
     origin/1,
     pooled/2
 ]).
--export([validate/1, in_the_clear/1]).
+-export([validate/1, in_the_clear/1, options/0]).
 
 -define(DEFAULT_HOST, "localhost").
 -define(DEFAULT_PORT, 5432).
@@ -456,6 +456,11 @@ opening(Opts) ->
         {error, Reason} -> {error, {socket, Reason}}
     end.
 
+-doc false.
+-spec options() -> [atom()].
+options() ->
+    ?OPTIONS.
+
 -doc """
 Whether every option is one minato has, and those that decide how a connection
 is secured say something it knows.
@@ -537,7 +542,8 @@ valid(auth, _NotMethods, _Opts) ->
     false;
 valid(ssl_options, Options, Opts) ->
     maps:get(ssl, Opts, false) andalso tls_shaped(minato_secret:revealed(Options));
-valid(password, Password, _Opts) ->
+valid(password, Sealed, _Opts) ->
+    Password = minato_secret:inner(Sealed),
     is_binary(Password) orelse is_list(Password) orelse is_function(Password, 0);
 valid(Time, Timeout, _Opts) when
     Time =:= connect_timeout; Time =:= timeout; Time =:= cancel_timeout
