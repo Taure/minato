@@ -183,6 +183,40 @@ tls_options_without_tls_are_refused_test_() ->
             )
         ].
 
+%% `m:ssl` would crash on these, or repeat them in its error, once per
+%% reconnect, and a key is the secret.
+a_key_or_certificate_that_does_not_decode_is_refused_test_() ->
+    [
+        ?_assertEqual({error, {invalid_option, ssl_options}}, minato_conn:validate(tls(Options)))
+     || Options <- [
+            [{key, ~"-----BEGIN PRIVATE KEY-----KEYSECRET"}],
+            [{key, {'RSAPrivateKey', ~"KEYSECRET"}}],
+            [{key, {'PrivateKeyInfo', ~"KEYSECRET"}}],
+            [{key, {not_a_type, rsa_der()}}],
+            [{cert, ~"not a certificate"}],
+            [{cert, []}],
+            [{certs_keys, [#{key => ~"KEYSECRET"}]}],
+            [{certs_keys, [#{cert => ~"not a certificate", key => {'RSAPrivateKey', rsa_der()}}]}],
+            [{certs_keys, [not_a_map]}]
+        ]
+    ].
+
+a_key_that_decodes_is_accepted_test_() ->
+    [
+        ?_assertEqual(ok, minato_conn:validate(tls(Options)))
+     || Options <- [
+            [{key, {'RSAPrivateKey', rsa_der()}}],
+            [{certs_keys, [#{key => {'RSAPrivateKey', rsa_der()}, certfile => "client.crt"}]}],
+            [{key, #{algorithm => rsa, sign_fun => fun() -> ok end}}]
+        ]
+    ].
+
+tls(Options) ->
+    #{user => ~"minato", ssl => true, ssl_options => [{verify, verify_peer} | Options]}.
+
+rsa_der() ->
+    public_key:der_encode('RSAPrivateKey', public_key:generate_key({rsa, 1024, 65537})).
+
 a_value_that_cannot_be_read_does_not_hide_an_option_that_is_wrong_test() ->
     ?assertError(
         {minato_conn, #{message := options, reason := {invalid_option, channel_binding}}},

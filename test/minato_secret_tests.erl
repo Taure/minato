@@ -11,7 +11,6 @@ what is under test is what the supervisor and the pool print, not a login.
 -export([log/2]).
 
 -define(PROBE, ~"s3cr3t-minato-probe").
--define(KEY, ~"s3cr3t-minato-key-der").
 -define(POOL, minato_secret_tests_pool).
 -define(LISTENER, minato_secret_tests_listener).
 -define(HANDLER, minato_secret_tests).
@@ -103,6 +102,7 @@ tls_key_material_reaches_no_log_or_status_test() ->
     end),
     try
         {ok, Spec} = supervisor:get_childspec(minato_sup, ?POOL),
+        ?assert(holds(tls_secrets(), {der, key()})),
         [
             ?assertNot(holds(Term, Secret))
          || Term <- [Spec, sys:get_status(?POOL), Logged], Secret <- secrets()
@@ -219,14 +219,28 @@ probe_password() ->
 
 tls_secrets() ->
     [
-        {key, {'RSAPrivateKey', ?KEY}},
-        {certs_keys, [#{key => {'RSAPrivateKey', ?KEY}, password => ?PROBE}]},
+        {key, {'RSAPrivateKey', key()}},
+        {certs_keys, [#{key => {'RSAPrivateKey', key()}, password => ?PROBE}]},
         {password, ?PROBE},
         {verify, verify_none}
     ].
 
 secrets() ->
-    [?PROBE, ?KEY].
+    [?PROBE, {der, key()}].
+
+%% minato refuses a key that does not decode before anything prints it, so the
+%% key looked for has to be a real one: the same one every time it is asked for.
+key() ->
+    case persistent_term:get(?MODULE, undefined) of
+        undefined ->
+            Der = public_key:der_encode(
+                'RSAPrivateKey', public_key:generate_key({rsa, 1024, 65537})
+            ),
+            ok = persistent_term:put(?MODULE, Der),
+            Der;
+        Der ->
+            Der
+    end.
 
 restarted(Pid, kill) ->
     Monitor = erlang:monitor(process, Pid),
@@ -282,6 +296,9 @@ crash_report(_Event) -> false.
 holds(Term) ->
     holds(Term, ?PROBE).
 
+holds(Term, {der, Der}) ->
+    Bytes = string:join([integer_to_list(Byte) || <<Byte>> <= binary:part(Der, 40, 24)], ","),
+    string:find(io_lib:format("~0tp", [Term]), Bytes) =/= nomatch;
 holds(Term, Secret) ->
     string:find(io_lib:format("~0tp", [Term]), binary_to_list(Secret)) =/= nomatch.
 

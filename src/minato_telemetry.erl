@@ -161,6 +161,8 @@ reason(Reason) ->
     end.
 
 -spec narrowed(dynamic()) -> dynamic().
+narrowed({tls, {options, Refused}}) when not is_atom(Refused) ->
+    {tls, options};
 narrowed({pgsql_error, Fields}) when is_map(Fields) ->
     {pgsql_error, maps:with(?NAMING_FIELDS, Fields)};
 narrowed({minato_codec, #{value := _Value} = Report}) ->
