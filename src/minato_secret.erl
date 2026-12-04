@@ -12,29 +12,79 @@
 %% called, while its environment can still be read. A fun from anywhere else is
 %% the caller's own and is called.
 
--export([seal_options/1, connection/1, revealed/1, password/1]).
+-export([seal_options/1, opened/1, connection/1, revealed/1, inner/1, password/1, text/1]).
 
+%% Beside `connection` only the pool's own settings, as numbers or atoms, stay
+%% readable in a child spec, which is where somebody looks to see why a pool did
+%% not start. Everything else, a `password` put at the wrong level, a key spelt
+%% wrong, a value of a kind nobody expected, is sealed, because the options are
+%% refused at start and the supervisor prints them when they are. So are options
+%% with a key that is not an atom anywhere: a map read from a file of secrets the
+%% wrong way round has them as its keys, and only a value can be sealed.
 -spec seal_options(dynamic()) -> dynamic().
 seal_options(#{connection := #{} = Connection} = Opts) ->
-    Opts#{connection => connection(Connection)};
+    case atoms(maps:keys(Opts)) andalso atoms(maps:keys(Connection)) of
+        true -> maps:map(fun outer/2, Opts#{connection => connection(Connection)});
+        false -> closure(Opts)
+    end;
 seal_options(Opts) ->
-    Opts.
+    closure(Opts).
 
--spec connection(minato_conn:opts()) -> minato_conn:opts().
+-spec atoms([term()]) -> boolean().
+atoms(Keys) ->
+    lists:all(fun erlang:is_atom/1, Keys).
+
+%% What `seal_options/1` sealed, opened again by the process it was meant for.
+%% The connection stays sealed: it is opened one secret at a time, when used.
+-spec opened(dynamic()) -> dynamic().
+opened(#{} = Opts) ->
+    maps:map(fun(_Key, Value) -> inner(Value) end, Opts);
+opened(Opts) ->
+    inner(Opts).
+
+-spec outer(term(), dynamic()) -> dynamic().
+outer(connection, Connection) ->
+    Connection;
+outer(Key, Value) when is_integer(Value); is_atom(Value) ->
+    case lists:member(Key, minato_pool:options()) of
+        true -> Value;
+        false -> closure(Value)
+    end;
+outer(_Key, Value) ->
+    closure(Value).
+
+-spec connection(dynamic()) -> dynamic().
 connection(Connection) ->
     maps:map(fun sealed/2, Connection).
 
 -spec revealed(dynamic()) -> dynamic().
-revealed(Sealed) when is_function(Sealed, 0) ->
-    case erlang:fun_info(Sealed, module) of
-        {module, ?MODULE} ->
-            {env, [Secret]} = erlang:fun_info(Sealed, env),
-            Secret;
-        {module, _Caller} ->
-            Sealed()
-    end;
-revealed(Secret) ->
-    Secret.
+revealed(Sealed) ->
+    case ours(Sealed) of
+        true -> inner(Sealed);
+        false when is_function(Sealed, 0) -> Sealed();
+        false -> Sealed
+    end.
+
+%% What a closure of this module holds, without calling a fun of anybody else's:
+%% for looking at a value rather than using it.
+-spec inner(dynamic()) -> dynamic().
+inner(Sealed) ->
+    case ours(Sealed) of
+        true -> held(erlang:fun_info(Sealed, env));
+        false -> Sealed
+    end.
+
+%% A closure of this module holds one value. One that held more would not be
+%% printed in a `badmatch`.
+-spec held(term()) -> term().
+held({env, [Secret]}) -> Secret;
+held(_Other) -> error({minato_secret, unsealable}).
+
+-spec ours(term()) -> boolean().
+ours(Sealed) when is_function(Sealed, 0) ->
+    erlang:fun_info(Sealed, module) =:= {module, ?MODULE};
+ours(_Value) ->
+    false.
 
 %% The password as authentication needs it. A fun of the caller's may answer
 %% with a string, which is converted here as a sealed one is, and anything that
@@ -43,24 +93,41 @@ revealed(Secret) ->
 password(Sealed) ->
     case revealed(Sealed) of
         Password when is_binary(Password) -> Password;
-        Password when is_list(Password) -> text(Password);
+        Password when is_list(Password) -> converted(Password);
         _NotText -> not_text()
     end.
 
+%% A password of any kind is sealed, and `ssl_options` of any kind, a fun of the
+%% caller's apart, and so is a key minato does not know or a value a key does
+%% not take: `passwd` is somebody's password under a name the validation is
+%% about to refuse, `ssl => [{key, Der}]` is a key under one, and the refusal is
+%% printed. A password is not converted here, which is inside the
+%% supervisor: whether it is text is a question `minato_conn:validate/1` asks.
 -spec sealed(term(), dynamic()) -> dynamic().
-sealed(password, Password) when is_binary(Password) ->
-    closure(Password);
-sealed(password, Password) when is_list(Password) ->
-    closure(text(Password));
-sealed(ssl_options, Options) when is_list(Options) ->
-    closure(Options);
-sealed(_Key, Value) ->
-    Value.
+sealed(Key, Fun) when (Key =:= password orelse Key =:= ssl_options), is_function(Fun, 0) ->
+    Fun;
+sealed(Key, Value) when Key =:= password; Key =:= ssl_options ->
+    closure(Value);
+sealed(Key, Value) ->
+    case minato_conn:shaped(Key, Value) of
+        true -> Value;
+        false -> closure(Value)
+    end.
 
-%% A password given as a string is turned into the binary the authentication
-%% code expects here, where a failure can be reported without the password.
--spec text(list()) -> binary().
-text(Password) ->
+%% Whether a password given as a string is one, asked without the value going
+%% anywhere it could be printed from.
+-spec text(dynamic()) -> boolean().
+text(Password) when is_list(Password) ->
+    try unicode:characters_to_binary(Password) of
+        Text -> is_binary(Text)
+    catch
+        error:_NotText -> false
+    end;
+text(_NotAList) ->
+    false.
+
+-spec converted(list()) -> binary().
+converted(Password) ->
     try unicode:characters_to_binary(Password) of
         Text when is_binary(Text) -> Text;
         _NotText -> not_text()
@@ -72,6 +139,14 @@ text(Password) ->
 not_text() ->
     error({minato_conn, #{message => password, reason => not_text, data => undefined}}).
 
+%% Sealing what is already sealed would hide the secret one closure deeper than
+%% `revealed/1` looks, so options sealed for the child spec and sealed again by
+%% the process are sealed once.
 -spec closure(term()) -> fun(() -> term()).
+closure(Sealed) when is_function(Sealed, 0) ->
+    case ours(Sealed) of
+        true -> Sealed;
+        false -> fun() -> Sealed end
+    end;
 closure(Secret) ->
     fun() -> Secret end.

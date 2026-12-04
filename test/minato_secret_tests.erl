@@ -179,22 +179,25 @@ a_password_given_as_a_fun_is_kept_as_given_test() ->
     ?assertEqual(Connection, minato_secret:connection(Connection)),
     ?assertEqual(?PROBE, minato_secret:revealed(Given)).
 
-a_password_given_as_a_string_is_sealed_as_its_binary_test() ->
+a_password_given_as_a_string_is_sealed_and_read_as_its_binary_test() ->
     Text = binary_to_list(?PROBE),
     Connection = #{user => ~"u", password => Text},
     #{connection := #{password := Password}} = minato_secret:seal_options(#{
         connection => Connection
     }),
     ?assert(is_function(Password, 0)),
-    ?assertEqual(?PROBE, minato_secret:revealed(Password)).
+    ?assertEqual(?PROBE, minato_secret:password(Password)).
 
+%% Converted where it is used rather than where it is sealed, which is inside the
+%% supervisor, and refused there without the value if it is not text.
 a_password_that_is_not_text_is_refused_without_echoing_it_test() ->
     [
         begin
+            #{connection := #{password := Sealed}} = minato_secret:seal_options(#{
+                connection => #{user => ~"u", password => NotText}
+            }),
             {Class, Reason, Stacktrace} =
-                try
-                    minato_secret:seal_options(#{connection => #{user => ~"u", password => NotText}})
-                of
+                try minato_secret:password(Sealed) of
                     Returned -> {returned, Returned, []}
                 catch
                     C:R:S -> {C, R, S}
@@ -203,6 +206,80 @@ a_password_that_is_not_text_is_refused_without_echoing_it_test() ->
             ?assertNot(holds({Reason, Stacktrace}))
         end
      || NotText <- [binary_to_list(?PROBE) ++ [16#110000], binary_to_list(?PROBE) ++ [nope]]
+    ].
+
+a_password_of_any_kind_is_sealed_test_() ->
+    [
+        ?_assert(
+            is_function(
+                maps:get(password, minato_secret:connection(#{user => ~"u", password => Given})), 0
+            )
+        )
+     || Given <- not_passwords()
+    ].
+
+a_key_minato_does_not_know_is_sealed_test() ->
+    #{passwd := Sealed, user := User} = minato_secret:connection(misspelt()),
+    ?assertEqual(~"u", User),
+    ?assert(is_function(Sealed, 0)),
+    ?assertEqual(?PROBE, minato_secret:inner(Sealed)).
+
+%% Each is refused at start, and a supervisor prints the options of a child it
+%% could not start.
+options_of_any_other_shape_are_sealed_whole_or_by_key_test_() ->
+    [
+        ?_test(begin
+            Sealed = minato_secret:seal_options(Opts),
+            ?assertNot(holds(Sealed)),
+            ?assertEqual(Opts, unsealed(minato_secret:opened(Sealed)))
+        end)
+     || Opts <- misshapen()
+    ].
+
+the_settings_of_a_pool_stay_readable_test() ->
+    Opts = #{
+        size => 3, min_size => 1, max_idle => infinity, disconnected => fail, connection => #{}
+    },
+    ?assertEqual(Opts, minato_secret:seal_options(Opts)).
+
+a_misshapen_pool_in_the_environment_fails_at_boot_without_logging_the_password_test_() ->
+    {timeout, 60, fun() ->
+        [booted_without_leaking(pools, Opts) || Opts <- misshapen()]
+    end}.
+
+a_misshapen_listener_in_the_environment_fails_at_boot_without_logging_the_password_test() ->
+    booted_without_leaking(listeners, #{
+        connection => maps:remove(password, connection()), password => ?PROBE
+    }).
+
+a_misshapen_pool_is_refused_for_the_reason_it_always_was_test_() ->
+    [?_test(refused(Opts, Reason)) || {Opts, Reason} <- refused()].
+
+%% Asked when the pool starts, so it does not start and retry a password that
+%% can never work.
+a_pool_with_a_password_that_is_not_text_does_not_start_test_() ->
+    [
+        ?_test(
+            refused(
+                #{connection => (connection())#{password => NotText}}, {invalid_option, password}
+            )
+        )
+     || NotText <- [binary_to_list(?PROBE) ++ [16#110000], binary_to_list(?PROBE) ++ [nope]]
+    ].
+
+a_caller_fun_for_tls_options_is_kept_as_given_test() ->
+    Options = fun() -> [{verify, verify_none}] end,
+    Connection = #{user => ~"u", ssl => true, ssl_options => Options},
+    #{connection := Sealed} = minato_secret:seal_options(#{connection => Connection}),
+    ?assertEqual(Connection, Sealed).
+
+a_key_that_is_not_an_atom_seals_the_options_whole_test_() ->
+    Plain = maps:remove(password, connection()),
+    [
+        ?_assert(is_function(minato_secret:seal_options(Opts), 0))
+     || Opts <- [
+            #{connection => Plain#{?PROBE => password}}, #{connection => Plain, ?PROBE => size}
+        ]
     ].
 
 the_tls_options_are_sealed_whole_test() ->
@@ -214,9 +291,80 @@ the_tls_options_are_sealed_whole_test() ->
 options_without_secrets_are_unchanged_test() ->
     Connection = #{user => ~"u", ssl => true, host => "db"},
     ?assertEqual(Connection, minato_secret:connection(Connection)),
-    ?assertEqual(not_a_map, minato_secret:seal_options(not_a_map)),
-    ?assertEqual(#{connection => []}, minato_secret:seal_options(#{connection => []})),
     ?assertEqual(not_sealed, minato_secret:revealed(not_sealed)).
+
+sealing_twice_seals_once_test() ->
+    Options = [{verify, verify_none}],
+    Once = minato_secret:connection(#{user => ~"u", ssl_options => Options, password => ?PROBE}),
+    Twice = minato_secret:connection(Once),
+    ?assertEqual(Options, minato_secret:revealed(maps:get(ssl_options, Twice))),
+    ?assertEqual(?PROBE, minato_secret:password(maps:get(password, Twice))).
+
+-spec not_passwords() -> [dynamic()].
+not_passwords() ->
+    [binary_to_atom(?PROBE), {?PROBE}, [?PROBE], 42].
+
+%% Each of `misshapen/0` with the reason the pool has always refused it for.
+-spec refused() -> [{dynamic(), term()}].
+refused() ->
+    lists:zip(misshapen(), [
+        invalid_connection,
+        {invalid_option, password},
+        {invalid_option, passwd},
+        invalid_opts,
+        {invalid_option, password},
+        {invalid_option, ssl_options},
+        {invalid_option, password},
+        {invalid_option, not_an_atom}
+    ]).
+
+%% Options as they arrive from a configuration file, which no type describes.
+-spec misspelt() -> dynamic().
+misspelt() ->
+    #{user => ~"u", passwd => ?PROBE}.
+
+-spec misshapen() -> [dynamic()].
+misshapen() ->
+    Plain = maps:remove(password, connection()),
+    [
+        #{connection => [{user, ~"u"}, {password, ?PROBE}]},
+        #{connection => Plain, password => ?PROBE},
+        #{connection => Plain#{passwd => ?PROBE}},
+        [{connection, connection()}],
+        #{connection => Plain#{password => binary_to_atom(?PROBE)}},
+        #{connection => Plain#{ssl_options => #{password => ?PROBE}}},
+        #{connection => Plain, password => binary_to_atom(?PROBE)},
+        #{connection => Plain#{?PROBE => password}}
+    ].
+
+refused(Opts, Reason) ->
+    {ok, _Started} = application:ensure_all_started(minato),
+    try
+        ?assertEqual({error, Reason}, minato:start_pool(?POOL, Opts))
+    after
+        ok = application:stop(minato)
+    end.
+
+%% The connection is opened a key at a time by whatever uses it.
+unsealed(#{connection := #{} = Connection} = Opts) ->
+    Opts#{connection := maps:map(fun(_Key, Value) -> minato_secret:inner(Value) end, Connection)};
+unsealed(Opts) ->
+    Opts.
+
+booted_without_leaking(Key, Opts) ->
+    {ok, _Started} = application:ensure_all_started(minato),
+    ok = application:stop(minato),
+    ok = application:set_env(minato, Key, #{?POOL => Opts}),
+    try
+        Logged = captured(fun() ->
+            ?assertMatch({error, _}, application:ensure_all_started(minato))
+        end),
+        ?assertNotEqual([], Logged),
+        ?assertEqual([], leaking(Logged))
+    after
+        _ = application:stop(minato),
+        ok = application:unset_env(minato, Key)
+    end.
 
 probe_password() ->
     ?PROBE.

@@ -108,7 +108,7 @@ connection's `timeout` unless `socket_options` says otherwise.
     stats/1
 ]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
--export([limit/1]).
+-export([limit/1, options/0]).
 
 -include_lib("kernel/include/logger.hrl").
 
@@ -202,7 +202,9 @@ returns `{error, {invalid_size, Size}}` or `{error, {invalid_min_size, MinSize}}
 A `min_size` above `size` is lowered to `size`. `max_idle` and `max_age` must be
 `infinity` or a non-negative integer, and `disconnected` `fail` or `wait`, or the
 pool stops the same way with `{invalid_max_idle, _}`, `{invalid_max_age, _}` or
-`{invalid_disconnected, _}`. A `connection` that is missing, not a map, or has no
+`{invalid_disconnected, _}`. A value that is not a number or an atom is not
+repeated in the reason: it is `not_shown`, as in `{invalid_size, not_shown}`.
+A `connection` that is missing, not a map, or has no
 `user` stops it with `invalid_connection`, and options that are not a map with
 `invalid_opts`. A `connection` whose `channel_binding`, `ssl`, `auth`,
 `ssl_options` or `password` is not something minato knows, or whose
@@ -217,9 +219,16 @@ The options are also the pool's child spec under `minato_sup`, and a supervisor
 prints its child specs: in its progress report when the pool starts, when a
 pool declared in the application environment fails to start at boot, each time
 a running pool exits abnormally and is restarted, and in
-`sys:get_status(minato_sup)`. The `password`, when given as a binary or a
-string, and `ssl_options`, which can hold a private key, are therefore put in the
-child spec as funs that return them, which print as `#Fun<...>`. The pool keeps
+`sys:get_status(minato_sup)`. The `password`, whatever it is given as unless it
+is a fun of your own, and `ssl_options`, which can hold a private key, unless
+it is a fun of your own, are therefore put in the child spec as funs that
+return them, which print as `#Fun<...>`. So is anything in `connection` that is
+not one of its options, a `passwd` for one, or that is not a value its option
+takes, `ssl => [{key, Der}]` for one; and anything beside `connection` that is
+not a number or an atom under the name of a pool setting. Options that are not
+a map with a `connection` map, or with a key that is not an atom, are put there
+as one fun. All of these are refused when the pool starts, and a refused child
+is the one a supervisor prints. The pool keeps
 them the same way, so `sys:get_status/1`, a crash report and the processes that
 open connections do not show them either. This keeps them out of logs and
 reports; it is not protection from code running on the node, which can read
@@ -629,18 +638,28 @@ call(Name, Message, Timeout) ->
 
 -type settings() :: {pos_integer(), non_neg_integer(), timeout(), timeout(), fail | wait}.
 
+-doc false.
+%% The pool's own settings, which `minato_secret` leaves readable in a child spec.
+-spec options() -> [atom()].
+options() ->
+    ?OPTIONS -- [connection].
+
 %% Options can come from the environment, so anything reaches here. No reason
 %% carries the options themselves: they hold the password.
 -spec init({name(), dynamic()}) -> {ok, #state{}} | {stop, refused()}.
-init({Name, #{connection := #{user := _} = Connection} = Opts}) ->
+init({Name, Opts}) ->
+    starting(Name, minato_secret:opened(Opts)).
+
+-spec starting(name(), dynamic()) -> {ok, #state{}} | {stop, refused()}.
+starting(Name, #{connection := #{user := _} = Connection} = Opts) ->
     case {checked(Opts), minato_conn:validate(Connection)} of
         {{ok, Settings}, ok} -> started(Name, Connection, Settings);
         {{refused, Reason}, _Connection} -> {stop, Reason};
         {_Settings, {error, Reason}} -> {stop, Reason}
     end;
-init({_Name, Opts}) when is_map(Opts) ->
+starting(_Name, Opts) when is_map(Opts) ->
     {stop, invalid_connection};
-init({_Name, _Opts}) ->
+starting(_Name, _Opts) ->
     {stop, invalid_opts}.
 
 -spec checked(opts()) -> {ok, settings()} | {refused, refused()}.
@@ -662,18 +681,25 @@ settings(Opts) ->
     },
     case Settings of
         {Size, _, _, _, _} when not is_integer(Size); Size < 1 ->
-            {refused, {invalid_size, Size}};
+            {refused, {invalid_size, shown(Size)}};
         {_, MinSize, _, _, _} when not is_integer(MinSize); MinSize < 0 ->
-            {refused, {invalid_min_size, MinSize}};
+            {refused, {invalid_min_size, shown(MinSize)}};
         {_, _, MaxIdle, _, _} when not ?IS_TIMEOUT(MaxIdle) ->
-            {refused, {invalid_max_idle, MaxIdle}};
+            {refused, {invalid_max_idle, shown(MaxIdle)}};
         {_, _, _, MaxAge, _} when not ?IS_TIMEOUT(MaxAge) ->
-            {refused, {invalid_max_age, MaxAge}};
+            {refused, {invalid_max_age, shown(MaxAge)}};
         {_, _, _, _, Disconnected} when Disconnected =/= fail, Disconnected =/= wait ->
-            {refused, {invalid_disconnected, Disconnected}};
+            {refused, {invalid_disconnected, shown(Disconnected)}};
         _Valid ->
             {ok, Settings}
     end.
+
+%% A setting is a number or an atom, and the reason it was refused is printed by
+%% the supervisor. A value of any other kind may be something else put in the
+%% wrong place, so it is not repeated.
+-spec shown(term()) -> term().
+shown(Value) when is_number(Value); is_atom(Value) -> Value;
+shown(_Value) -> not_shown.
 
 -spec started(name(), minato_conn:opts(), settings()) -> {ok, #state{}}.
 started(Name, Connection, {Size, MinSize, MaxIdle, MaxAge, Disconnected}) ->

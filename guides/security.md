@@ -264,11 +264,20 @@ has its options in its child spec, and OTP's supervisor prints child specs: in
 the progress report at start up, which a node logging at `debug` writes, when a
 pool declared in the environment fails at boot, when a running pool is
 restarted after an abnormal exit, and in `sys:get_status(minato_sup)`. minato
-puts a password given as a binary or a string, and the whole of `ssl_options`,
-which can hold a private key, into the child spec as funs that return them, so
-each of those prints `#Fun<...>` where the secret would be. Pools, listeners
-and connections hold them the same way. The application environment itself
-still holds what `sys.config` gave it.
+puts a password, whatever it is given as unless it is a fun of your own, and
+the whole of `ssl_options`, which can hold a private key, into the child spec as
+funs that return them, so each of those prints `#Fun<...>` where the secret
+would be. Options that are the wrong shape are sealed as well, because they are
+refused at start and a supervisor prints the child it could not start:
+`connection` written as a proplist, as `sys.config` tends to have it, a
+`password` beside `connection` rather than in it, a key spelt wrong, `passwd`,
+a value an option does not take, `ssl => [{key, Der}]`, a key that is not an
+atom, and options that are not a map. Each fails for the reason it always did,
+and a pool setting that is not a number or an atom is not repeated in that
+reason. A password given as a string that is not text is refused when the pool
+starts, and a `host` with an `@` or a `/` in it, which is a connection URL
+rather than a host. Pools, listeners and connections hold them the same way.
+The application environment itself still holds what `sys.config` gave it.
 
 **A private key never comes back in an error.** `ssl` refuses an option by
 repeating it, so a PEM string put where `key` wants DER would come back in
