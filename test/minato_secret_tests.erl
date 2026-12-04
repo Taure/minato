@@ -96,49 +96,52 @@ a_pool_declared_in_the_environment_holds_no_password_test() ->
 
 tls_key_material_reaches_no_log_or_status_test() ->
     {ok, _Started} = application:ensure_all_started(minato),
-    Connection = (connection())#{ssl => true, ssl_options => tls_secrets()},
+    Key = key(),
+    Connection = (connection())#{ssl => true, ssl_options => tls_secrets(Key)},
     Logged = captured(fun() ->
         {ok, _Pid} = minato:start_pool(?POOL, #{size => 1, min_size => 0, connection => Connection})
     end),
     try
         {ok, Spec} = supervisor:get_childspec(minato_sup, ?POOL),
-        ?assert(holds(tls_secrets(), {der, key()})),
+        ?assert(holds(tls_secrets(Key), {der, Key})),
         [
             ?assertNot(holds(Term, Secret))
-         || Term <- [Spec, sys:get_status(?POOL), Logged], Secret <- secrets()
+         || Term <- [Spec, sys:get_status(?POOL), Logged], Secret <- secrets(Key)
         ],
         ?assertEqual([], [
             Event
-         || Event <- Logged, Secret <- secrets(), holds(formatted(Event), Secret)
+         || Event <- Logged, Secret <- secrets(Key), holds(formatted(Event), Secret)
         ]),
         #{start := {minato_pool, start_link, [?POOL, #{connection := Sealed}]}} = Spec,
         #{password := Password, ssl_options := Options} = Sealed,
         ?assertEqual(?PROBE, minato_secret:revealed(Password)),
-        ?assertEqual(tls_secrets(), minato_secret:revealed(Options))
+        ?assertEqual(tls_secrets(Key), minato_secret:revealed(Options))
     after
         ok = minato:stop_pool(?POOL)
     end.
 
 a_pool_started_directly_holds_no_secret_test() ->
-    Connection = (connection())#{ssl => true, ssl_options => tls_secrets()},
+    Key = key(),
+    Connection = (connection())#{ssl => true, ssl_options => tls_secrets(Key)},
     {ok, Pid} = linked(fun() ->
         minato_pool:start_link(?POOL, #{size => 1, min_size => 0, connection => Connection})
     end),
     try
         Status = sys:get_status(Pid),
-        ?assertEqual([], [Secret || Secret <- secrets(), holds(Status, Secret)])
+        ?assertEqual([], [Secret || Secret <- secrets(Key), holds(Status, Secret)])
     after
         ok = gen_server:stop(Pid)
     end.
 
 a_listener_started_directly_holds_no_secret_test() ->
-    Connection = (connection())#{ssl => true, ssl_options => tls_secrets()},
+    Key = key(),
+    Connection = (connection())#{ssl => true, ssl_options => tls_secrets(Key)},
     {ok, Pid} = linked(fun() ->
         minato_listener:start_link(?LISTENER, #{connection => Connection})
     end),
     try
         Status = sys:get_status(Pid),
-        ?assertEqual([], [Secret || Secret <- secrets(), holds(Status, Secret)])
+        ?assertEqual([], [Secret || Secret <- secrets(Key), holds(Status, Secret)])
     after
         ok = gen_server:stop(Pid)
     end.
@@ -217,30 +220,21 @@ options_without_secrets_are_unchanged_test() ->
 probe_password() ->
     ?PROBE.
 
-tls_secrets() ->
+tls_secrets(Key) ->
     [
-        {key, {'RSAPrivateKey', key()}},
-        {certs_keys, [#{key => {'RSAPrivateKey', key()}, password => ?PROBE}]},
+        {key, {'RSAPrivateKey', Key}},
+        {certs_keys, [#{key => {'RSAPrivateKey', Key}, password => ?PROBE}]},
         {password, ?PROBE},
         {verify, verify_none}
     ].
 
-secrets() ->
-    [?PROBE, {der, key()}].
+secrets(Key) ->
+    [?PROBE, {der, Key}].
 
 %% minato refuses a key that does not decode before anything prints it, so the
-%% key looked for has to be a real one: the same one every time it is asked for.
+%% key looked for has to be a real one.
 key() ->
-    case persistent_term:get(?MODULE, undefined) of
-        undefined ->
-            Der = public_key:der_encode(
-                'RSAPrivateKey', public_key:generate_key({rsa, 1024, 65537})
-            ),
-            ok = persistent_term:put(?MODULE, Der),
-            Der;
-        Der ->
-            Der
-    end.
+    public_key:der_encode('RSAPrivateKey', public_key:generate_key({rsa, 1024, 65537})).
 
 restarted(Pid, kill) ->
     Monitor = erlang:monitor(process, Pid),

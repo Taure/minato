@@ -275,12 +275,14 @@ repeating it, so a PEM string put where `key` wants DER would come back in
 `{error, {tls, _}}`, in the `connect_failed` warning and in the telemetry
 event, once per reconnect. A key or certificate that does not decode is
 worse: `ssl` crashes on it, and the crash report holds the options. So a `key`
-or `cert` in `ssl_options`, alone or in `certs_keys`, is decoded before
-anything is opened, and one that does not decode is
-`{invalid_option, ssl_options}`. What `ssl` still refuses during the handshake
-comes back as `{tls, {options, Name}}`, or `{tls, {options, {Name, Why}}}`
-for a file it could not read, and a crash inside `ssl` as
-`{tls, {options, crashed}}`: the option's name, never its value.
+or `cert` in `ssl_options`, alone or in `certs_keys`, is checked before anything
+is opened: a certificate has to decode, and a key has to be one `ssl` can sign
+with, which rules out an x25519 or x448 key and an engine or `sign_fun` key of
+an algorithm `ssl` does not use one for. One that is not is
+`{invalid_option, ssl_options}`. An option `ssl` refuses comes back as
+`{tls, {options, Name}}`, or `{tls, {options, {Name, Why}}}` for a file it
+could not read, and a crash of the TLS connection process as `{tls, crashed}`:
+the option's name, never its value.
 
 What `ssl` is handed it is handed as given, and what `ssl` reports is its own.
 On OTP 28 the supervisor of each TLS connection prints the options the

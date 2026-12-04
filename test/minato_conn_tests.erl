@@ -192,12 +192,24 @@ a_key_or_certificate_that_does_not_decode_is_refused_test_() ->
             [{key, ~"-----BEGIN PRIVATE KEY-----KEYSECRET"}],
             [{key, {'RSAPrivateKey', ~"KEYSECRET"}}],
             [{key, {'PrivateKeyInfo', ~"KEYSECRET"}}],
-            [{key, {not_a_type, rsa_der()}}],
+            [{key, {not_a_type, ec_der()}}],
+            [{key, {'PrivateKeyInfo', x25519_der()}}],
+            [
+                {key, #{
+                    algorithm => eddsa, engine => engine, key_id => "k", password => ~"KEYSECRET"
+                }}
+            ],
+            [{key, #{algorithm => rsa, engine => engine}}],
+            [{key, #{algorithm => bogus, sign_fun => fun() -> ok end}}],
+            [{key, #{algorithm => rsa, other => ~"KEYSECRET"}}],
             [{cert, ~"not a certificate"}],
             [{cert, []}],
+            [{cert, ending_in(cert_der(), ~"not a list")}],
             [{certs_keys, [#{key => ~"KEYSECRET"}]}],
-            [{certs_keys, [#{cert => ~"not a certificate", key => {'RSAPrivateKey', rsa_der()}}]}],
-            [{certs_keys, [not_a_map]}]
+            [{certs_keys, [#{cert => ~"not a certificate", key => {'ECPrivateKey', ec_der()}}]}],
+            [{certs_keys, [not_a_map]}],
+            [{certs_keys, ending_in(#{}, #{key => ~"KEYSECRET"})}],
+            [{certs_keys, not_a_list}]
         ]
     ].
 
@@ -205,17 +217,51 @@ a_key_that_decodes_is_accepted_test_() ->
     [
         ?_assertEqual(ok, minato_conn:validate(tls(Options)))
      || Options <- [
-            [{key, {'RSAPrivateKey', rsa_der()}}],
-            [{certs_keys, [#{key => {'RSAPrivateKey', rsa_der()}, certfile => "client.crt"}]}],
-            [{key, #{algorithm => rsa, sign_fun => fun() -> ok end}}]
+            [{key, {'ECPrivateKey', ec_der()}}],
+            [{certs_keys, [#{key => {'ECPrivateKey', ec_der()}, certfile => "client.crt"}]}],
+            [{key, #{algorithm => rsa, sign_fun => fun() -> ok end}}],
+            [{key, #{algorithm => rsa, engine => engine, key_id => "pkcs11:id=1"}}],
+            [{cert, cert_der()}],
+            [{cert, [cert_der(), cert_der()]}],
+            [{certs_keys, [#{cert => cert_der(), key => {'ECPrivateKey', ec_der()}}]}]
         ]
     ].
+
+%% What `m:ssl` repeats when it refuses an option is the option, and a password
+%% given in the wrong form is the password.
+an_option_ssl_refuses_comes_back_by_name_only_test() ->
+    Server = minato_backend_server:start([], #{tls => true}),
+    try
+        Answer = minato_conn:connect(#{
+            user => ~"minato",
+            host => "localhost",
+            port => minato_backend_server:port(Server),
+            ssl => true,
+            ssl_options => ending_in(wrong_password(), minato_backend_server:client_tls(Server))
+        }),
+        ?assertEqual({error, {tls, {options, password}}}, Answer)
+    after
+        minato_backend_server:stop(Server)
+    end.
 
 tls(Options) ->
     #{user => ~"minato", ssl => true, ssl_options => [{verify, verify_peer} | Options]}.
 
-rsa_der() ->
-    public_key:der_encode('RSAPrivateKey', public_key:generate_key({rsa, 1024, 65537})).
+%% `m:ssl` takes a password as a string or a fun, and repeats anything else.
+-spec wrong_password() -> dynamic().
+wrong_password() ->
+    {password, {"PWSECRET"}}.
+
+ec_der() ->
+    public_key:der_encode('ECPrivateKey', public_key:generate_key({namedCurve, secp256r1})).
+
+cert_der() ->
+    #{cert := Der} = public_key:pkix_test_root_cert("minato client", []),
+    Der.
+
+%% A PKCS #8 x25519 key, which `m:public_key` decodes to the envelope it came in.
+x25519_der() ->
+    <<48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 110, 4, 34, 4, 32, 0:256>>.
 
 a_value_that_cannot_be_read_does_not_hide_an_option_that_is_wrong_test() ->
     ?assertError(
