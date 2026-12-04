@@ -2,25 +2,15 @@
 
 港 - harbour. Where connections dock and wait to be dispatched.
 
-An independent PostgreSQL client for Erlang, and an alternative to [epgsql](https://github.com/epgsql/epgsql) and [pgo](https://github.com/erleans/pgo).
-
-## Status
-
-1.0, which is a promise about the API rather than a claim about mileage: the
-surface is settled and a breaking change costs a major version from here.
-Codecs, protocol, authentication with channel binding, TLS, connections,
-queries, transactions, a pool, `LISTEN`/`NOTIFY`, telemetry and logs, over the
-socket NIFs or the inet driver, on Linux and on Windows.
-
-Its mileage is one operator and one workload: it runs in production under
-[asobi](https://asobi.dev)'s hosted game environments. Nobody else's traffic
-has been near it. Read [the design guide](guides/design.md) for the decisions
-you would be taking on.
+A PostgreSQL client for Erlang, written from the protocol documentation up.
+Pooled connections, extended queries with a prepared statement cache,
+transactions with savepoints, `LISTEN`/`NOTIFY`, TLS with channel binding and
+telemetry, over the socket NIFs, on Linux and Windows.
 
 ## Install
 
 ```erlang
-{deps, [{minato, "~> 1.0"}]}.
+{deps, [{minato, "~> 1.2"}]}.
 ```
 
 ```erlang
@@ -40,40 +30,86 @@ end).
 
 [Getting started](guides/getting-started.md) is the ten minute version.
 
-## What is different about it
+## Features
 
-- **A slow query costs a query, not a connection.** When a statement passes its
-  deadline minato sends `CancelRequest` and reads the cancellation through, so
-  the answer is the server's own `57014` and the connection goes back to the
-  pool. A read timeout on its own can only end the wait: the server carries on
-  running the query and the connection is left with an answer coming that nobody
-  will read.
+### Queries that fail without taking the connection with them
+
+- **Deadlines cancel on the server.** When a statement passes its `timeout`,
+  minato sends `CancelRequest` and reads the cancellation through. You get the
+  server's own `57014` and the connection goes back to the pool ready for the
+  next query, instead of being thrown away with an answer still on the wire.
 - **A `COMMIT` the server turns into a `ROLLBACK` is reported as one.**
   PostgreSQL answers `COMMIT` with `ROLLBACK` when the transaction had already
-  failed. Nothing was written, and a client that reads only "the COMMIT
-  completed" reports success for work that was thrown away - which is how a job
-  queue runs a job twice.
-- **The SCRAM exchange is bound to the TLS session.** `SCRAM-SHA-256-PLUS` with
-  `tls-server-end-point`, on by default under TLS. Without it a man in the middle
-  holding a certificate you accept can relay the whole exchange and keep the
-  session, without ever learning the password.
-- **TLS has no `prefer` mode.** A server that declines is refused, because
-  declining is the one message an attacker on the connection can always produce.
-- **A pool opens one connection and grows.** `min_size` is 1, not `size`: a node
-  with twenty pools should not want two hundred connections the moment it boots,
-  and a pool that cannot connect still says so at start up. A checkout against a
-  pool that holds nothing and cannot connect fails immediately rather than
-  queueing every caller for the checkout timeout.
+  failed. minato returns `{error, transaction_rolled_back}`, so work that was
+  thrown away is never reported as written.
+- **A failed statement hands the connection back ready.** A socket failure
+  hands back no connection at all, so a dead one is never reused.
+
+### Security by default
+
+- **SCRAM bound to the TLS session.** `SCRAM-SHA-256-PLUS` with
+  `tls-server-end-point` is on by default under TLS, so a man in the middle
+  cannot relay the authentication exchange and keep the session.
+- **No `prefer` mode.** A server that declines TLS is refused, because
+  declining is the one message an attacker on the connection can always send.
+- **Cleartext passwords are refused on a plain socket**, and `auth` takes an
+  allowlist of methods.
+- **Nothing secret reaches a log.** Parameters are never emitted, passwords are
+  never stored on a connection, and statements are logged only when you turn
+  it on.
+
+### A pool that sizes itself to the load
+
+- **Starts with one connection and grows on demand** up to `size`, then closes
+  idle ones back down to `min_size`. A node with twenty pools does not open two
+  hundred connections at boot.
+- **Fails fast when the database is gone.** A checkout against a pool that
+  holds nothing and cannot connect answers `{error, disconnected}` at once
+  rather than queueing every caller for the checkout timeout.
+- **Resets session state on checkin**, retires connections past `max_age`, and
+  warns once when one pool wants more than a quarter of `max_connections`.
+- **`minato:health/1`** is a readiness probe, and `minato:give_away/3` moves a
+  borrowed connection to another process.
+
+### LISTEN/NOTIFY you can trust after a reconnect
+
+The listener reconnects, re-issues every `LISTEN`, and tells each subscriber
+with `{minato_listener, Name, resubscribed}`. `NOTIFY` has no replay, so that
+message is your cue to catch up on whatever you missed.
+
+### Fast on the wire
+
 - **Result sets are framed in bulk.** One read with the remainder carried
-  forward, never a header read then a payload read: 61 reads over 5000 rows
-  rather than 10,006. See [the benchmark](bench/README.md).
-- **The socket NIFs are the default transport, not the inet driver.** A round
-  trip costs about 97 reductions rather than 323, and lending a connection out
-  of the pool costs a NIF call rather than two port reassignments. At sixty-four
-  connections that is about a fifth more queries a second for about a sixth less
-  of the machine; at sixteen it is nothing at all, because the pool is the
-  ceiling before the client is. `transport => inet` is one option away. See
-  [the benchmark](bench/README.md).
+  forward: 61 reads over 5000 rows, not one per message.
+- **The socket NIFs are the transport.** A round trip costs about a third of
+  the reductions it does over `gen_tcp`, and lending a connection out of the
+  pool is a NIF call rather than two port reassignments. At sixty-four
+  connections that is about a fifth more queries a second on a sixth less CPU.
+  `transport => inet` is one option away. See [the benchmark](bench/README.md).
+- **Decoding is planned once per statement**, from the row description, not
+  decided again for every cell.
+
+### Observable
+
+`telemetry` spans for connect, query and checkout, where the checkout span
+separates a slow database from a pool that is too small. Events for
+connections opened and closed, notifications and listener reconnects. Logs are
+`logger` reports under the `[minato]` domain. OpenTelemetry is a few lines of
+glue, shown in [the observability guide](guides/observability.md).
+
+### Works behind PgBouncer
+
+Tested through PgBouncer in transaction mode, with and without
+`max_prepared_statements`. `prepared_statements => 0` turns the cache off for a
+pooler that does not follow named statements.
+
+## Status
+
+1.x: the API is settled and a breaking change costs a major version. It runs
+in production under [kura](https://github.com/Taure/kura),
+[shigoto](https://github.com/Taure/shigoto) and [asobi](https://asobi.dev)'s
+hosted game environments. Read [the design guide](guides/design.md) for the
+decisions you would be taking on, and what it deliberately does not do.
 
 ## Guides
 
@@ -151,24 +187,11 @@ Build and test on OTP 28 or later. OTP 29 is the intended floor for released
 versions; the `minimum_otp_vsn` gate reads `28` because the pre-push checklist
 runs `elp lint` and `elp eqwalize-all` and ELP publishes no OTP 29 binary.
 
-## Prior art
+## Provenance
 
 minato is an independent implementation. It contains no code from any other
 project and is not a fork of one. Wire formats are taken from the PostgreSQL
-documentation and the documented binary send and receive representations, not
-from any existing client.
-
-These projects were studied as architecture and are acknowledged as influences:
-[pgo](https://github.com/erleans/pgo), [epgsql](https://github.com/epgsql/epgsql),
-[Postgrex](https://github.com/elixir-ecto/postgrex),
-[asyncpg](https://github.com/MagicStack/asyncpg) and
-[pgx](https://github.com/jackc/pgx).
-
-[pg_types](https://github.com/erleans/pg_types) and
-[pgo](https://github.com/erleans/pgo) are test profile dependencies only:
-`pg_types` as a differential oracle, `pgo` as a transport that carries minato's
-bytes to a real server. Neither is shipped at run time and neither is read as a
-source of implementation.
+documentation and the documented binary send and receive representations.
 
 ## Licence
 

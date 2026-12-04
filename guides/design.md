@@ -73,4 +73,5 @@ when nothing is attached.
   behind an error.
 - **Not multi-node aware.** No failover, no read replicas, no topology
   discovery. A pool points at a server; something above it decides which server.
-- **Not an ORM, and not underneath one yet.** It returns rows.
+- **Not an ORM.** It returns rows. [kura](https://github.com/Taure/kura) builds
+  one on top of it.
