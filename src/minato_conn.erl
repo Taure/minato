@@ -144,7 +144,7 @@ the server issued is the whole of the authorisation.
     origin/1,
     pooled/2
 ]).
--export([validate/1, in_the_clear/1, options/0]).
+-export([validate/1, in_the_clear/1, options/0, shaped/2]).
 
 -define(DEFAULT_HOST, "localhost").
 -define(DEFAULT_PORT, 5432).
@@ -461,6 +461,17 @@ opening(Opts) ->
 options() ->
     ?OPTIONS.
 
+-doc false.
+%% Whether a value is one this key takes, asked by `minato_secret` to decide what
+%% a child spec can show: a known key with a value of the wrong shape is one the
+%% pool is about to be refused over, and may be a secret put in the wrong place.
+-spec shaped(term(), term()) -> boolean().
+shaped(Key, Value) when is_atom(Key) ->
+    lists:member(Key, ?OPTIONS) andalso
+        (not lists:member(Key, ?CHECKED) orelse valid(Key, Value, #{}));
+shaped(_Key, _Value) ->
+    false.
+
 -doc """
 Whether every option is one minato has, and those that decide how a connection
 is secured say something it knows.
@@ -525,13 +536,15 @@ validate([Key | Rest], Opts) ->
 validate([], _Opts) ->
     ok.
 
--spec valid(atom(), term(), opts()) -> boolean().
+-spec valid(atom(), term(), #{atom() => term()}) -> boolean().
 valid(host, {local, Path}, _Opts) ->
     is_binary(Path) orelse is_list(Path);
 valid(host, Address, _Opts) when is_tuple(Address) ->
     inet:is_ip_address(Address);
+valid(host, Name, _Opts) when is_list(Name) ->
+    hostname(Name);
 valid(host, Name, _Opts) ->
-    is_atom(Name) orelse is_list(Name);
+    is_atom(Name);
 valid(channel_binding, Binding, _Opts) ->
     Binding =:= prefer orelse Binding =:= require orelse Binding =:= disable;
 valid(ssl, Wanted, _Opts) ->
@@ -541,14 +554,23 @@ valid(auth, [_ | _] = Methods, _Opts) ->
 valid(auth, _NotMethods, _Opts) ->
     false;
 valid(ssl_options, Options, Opts) ->
-    maps:get(ssl, Opts, false) andalso tls_shaped(minato_secret:revealed(Options));
+    maps:get(ssl, Opts, false) =:= true andalso tls_shaped(minato_secret:revealed(Options));
 valid(password, Sealed, _Opts) ->
     Password = minato_secret:inner(Sealed),
-    is_binary(Password) orelse is_list(Password) orelse is_function(Password, 0);
+    is_binary(Password) orelse is_function(Password, 0) orelse minato_secret:text(Password);
 valid(Time, Timeout, _Opts) when
     Time =:= connect_timeout; Time =:= timeout; Time =:= cancel_timeout
 ->
     Timeout =:= infinity orelse (is_integer(Timeout) andalso Timeout >= 0).
+
+%% No hostname has an `@` or a `/` in it, and a connection URL put where the host
+%% goes has both, with the password between them. A host is logged and kept
+%% readable, so one like that is refused, and sealed until it is.
+-spec hostname(term()) -> boolean().
+hostname([Char | _Rest]) when Char =:= $@; Char =:= $/ -> false;
+hostname([Char | Rest]) when is_integer(Char) -> hostname(Rest);
+hostname([]) -> true;
+hostname(_NotText) -> false.
 
 -spec methods(term()) -> boolean().
 methods([Method | Rest]) -> lists:member(Method, all_methods()) andalso methods(Rest);
@@ -1740,7 +1762,7 @@ start(#conn{timeout = Timeout} = Unbounded, Opts) ->
     User = maps:get(user, Opts),
     Startup = {startup, startup_parameters(User, Opts)},
     case send(Conn, Startup) of
-        ok -> guarded(Conn, credentials(Conn, User, Opts));
+        ok -> guarded(Conn, User, Opts);
         {error, Reason} -> closing(Conn, Reason)
     end.
 
@@ -1840,10 +1862,12 @@ strengthened(sha384) -> sha384;
 strengthened(sha512) -> sha512;
 strengthened(_Weaker) -> sha256.
 
--spec guarded(conn(), minato_auth:credentials()) -> {ok, conn()} | {error, error()}.
-guarded(Conn, Credentials) ->
+%% The credentials are resolved inside the guard: a password that is not text,
+%% or a fun of the caller's that raises, would otherwise leave the socket open.
+-spec guarded(conn(), binary(), opts()) -> {ok, conn()} | {error, error()}.
+guarded(Conn, User, Opts) ->
     try
-        authenticate(Conn, minato_auth:init(Credentials), false)
+        authenticate(Conn, minato_auth:init(credentials(Conn, User, Opts)), false)
     catch
         Class:Reason:Stacktrace ->
             ok = close(Conn),

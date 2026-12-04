@@ -188,8 +188,8 @@ a_password_given_as_a_string_is_sealed_and_read_as_its_binary_test() ->
     ?assert(is_function(Password, 0)),
     ?assertEqual(?PROBE, minato_secret:password(Password)).
 
-%% Refused where it is used rather than where it is sealed, which is inside the
-%% supervisor: a password that is not text takes one pool down, not minato.
+%% Converted where it is used rather than where it is sealed, which is inside the
+%% supervisor, and refused there without the value if it is not text.
 a_password_that_is_not_text_is_refused_without_echoing_it_test() ->
     [
         begin
@@ -253,12 +253,33 @@ a_misshapen_listener_in_the_environment_fails_at_boot_without_logging_the_passwo
     }).
 
 a_misshapen_pool_is_refused_for_the_reason_it_always_was_test_() ->
+    [?_test(refused(Opts, Reason)) || {Opts, Reason} <- refused()].
+
+%% Asked when the pool starts, so it does not start and retry a password that
+%% can never work.
+a_pool_with_a_password_that_is_not_text_does_not_start_test_() ->
     [
-        ?_test(begin
-            {ok, _Started} = application:ensure_all_started(minato),
-            ?assertEqual({error, Reason}, minato:start_pool(?POOL, Opts))
-        end)
-     || {Opts, Reason} <- refused()
+        ?_test(
+            refused(
+                #{connection => (connection())#{password => NotText}}, {invalid_option, password}
+            )
+        )
+     || NotText <- [binary_to_list(?PROBE) ++ [16#110000], binary_to_list(?PROBE) ++ [nope]]
+    ].
+
+a_caller_fun_for_tls_options_is_kept_as_given_test() ->
+    Options = fun() -> [{verify, verify_none}] end,
+    Connection = #{user => ~"u", ssl => true, ssl_options => Options},
+    #{connection := Sealed} = minato_secret:seal_options(#{connection => Connection}),
+    ?assertEqual(Connection, Sealed).
+
+a_key_that_is_not_an_atom_seals_the_options_whole_test_() ->
+    Plain = maps:remove(password, connection()),
+    [
+        ?_assert(is_function(minato_secret:seal_options(Opts), 0))
+     || Opts <- [
+            #{connection => Plain#{?PROBE => password}}, #{connection => Plain, ?PROBE => size}
+        ]
     ].
 
 the_tls_options_are_sealed_whole_test() ->
@@ -292,7 +313,9 @@ refused() ->
         {invalid_option, passwd},
         invalid_opts,
         {invalid_option, password},
-        {invalid_option, ssl_options}
+        {invalid_option, ssl_options},
+        {invalid_option, password},
+        {invalid_option, not_an_atom}
     ]).
 
 %% Options as they arrive from a configuration file, which no type describes.
@@ -309,8 +332,18 @@ misshapen() ->
         #{connection => Plain#{passwd => ?PROBE}},
         [{connection, connection()}],
         #{connection => Plain#{password => binary_to_atom(?PROBE)}},
-        #{connection => Plain#{ssl_options => [{password, ?PROBE}]}}
+        #{connection => Plain#{ssl_options => #{password => ?PROBE}}},
+        #{connection => Plain, password => binary_to_atom(?PROBE)},
+        #{connection => Plain#{?PROBE => password}}
     ].
+
+refused(Opts, Reason) ->
+    {ok, _Started} = application:ensure_all_started(minato),
+    try
+        ?assertEqual({error, Reason}, minato:start_pool(?POOL, Opts))
+    after
+        ok = application:stop(minato)
+    end.
 
 %% The connection is opened a key at a time by whatever uses it.
 unsealed(#{connection := #{} = Connection} = Opts) ->

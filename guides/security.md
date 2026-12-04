@@ -271,9 +271,13 @@ would be. Options that are the wrong shape are sealed as well, because they are
 refused at start and a supervisor prints the child it could not start:
 `connection` written as a proplist, as `sys.config` tends to have it, a
 `password` beside `connection` rather than in it, a key spelt wrong, `passwd`,
-and options that are not a map. Each still fails for the reason it always did. Pools, listeners
-and connections hold them the same way. The application environment itself
-still holds what `sys.config` gave it.
+a value an option does not take, `ssl => [{key, Der}]`, a key that is not an
+atom, and options that are not a map. Each fails for the reason it always did,
+and a pool setting that is not a number or an atom is not repeated in that
+reason. A password given as a string that is not text is refused when the pool
+starts, and a `host` with an `@` or a `/` in it, which is a connection URL
+rather than a host. Pools, listeners and connections hold them the same way.
+The application environment itself still holds what `sys.config` gave it.
 
 **A private key never comes back in an error.** `ssl` refuses an option by
 repeating it, so a PEM string put where `key` wants DER would come back in

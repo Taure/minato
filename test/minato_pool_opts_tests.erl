@@ -20,11 +20,11 @@ a_non_integer_min_size_is_refused_test() ->
     ?assertEqual({error, {invalid_min_size, two}}, started(#{size => 2, min_size => two})).
 
 a_size_given_as_text_is_refused_test() ->
-    ?assertEqual({error, {invalid_size, ~"10"}}, started(#{size => ~"10"})),
-    ?assertEqual({error, {invalid_size, "10"}}, started(#{size => "10"})).
+    ?assertEqual({error, {invalid_size, not_shown}}, started(#{size => ~"10"})),
+    ?assertEqual({error, {invalid_size, not_shown}}, started(#{size => "10"})).
 
 a_max_idle_given_as_text_is_refused_test() ->
-    ?assertEqual({error, {invalid_max_idle, "60000"}}, started(#{max_idle => "60000"})).
+    ?assertEqual({error, {invalid_max_idle, not_shown}}, started(#{max_idle => "60000"})).
 
 a_negative_max_age_is_refused_test() ->
     ?assertEqual({error, {invalid_max_age, -1}}, started(#{max_age => -1})).
