@@ -16,6 +16,7 @@ messages the server received and require the password not to be among them.
 """.
 
 -include_lib("eunit/include/eunit.hrl").
+-include_lib("public_key/include/public_key.hrl").
 
 -export([log/2, exception/4]).
 
@@ -209,7 +210,10 @@ a_key_or_certificate_that_does_not_decode_is_refused_test_() ->
             [{certs_keys, [#{cert => ~"not a certificate", key => {'ECPrivateKey', ec_der()}}]}],
             [{certs_keys, [not_a_map]}],
             [{certs_keys, ending_in(#{}, #{key => ~"KEYSECRET"})}],
-            [{certs_keys, not_a_list}]
+            [{certs_keys, not_a_list}],
+            [{cert, unusable_cert_der()}],
+            [{receiver_spawn_opts, [{bogus, 1}]}],
+            [{sender_spawn_opts, []}]
         ]
     ].
 
@@ -244,10 +248,46 @@ an_option_ssl_refuses_comes_back_by_name_only_test() ->
         minato_backend_server:stop(Server)
     end.
 
+%% `m:ssl` raises on some options in the process that asked, rather than
+%% refusing them, and the plain socket has to be closed all the same.
+an_option_ssl_raises_on_leaves_no_socket_open_test() ->
+    Server = minato_backend_server:start([], #{tls => true}),
+    try
+        Before = socket:which_sockets(self()),
+        Answer = minato_conn:connect(#{
+            user => ~"minato",
+            host => "localhost",
+            port => minato_backend_server:port(Server),
+            ssl => true,
+            ssl_options => ending_in({versions, bogus}, minato_backend_server:client_tls(Server))
+        }),
+        ?assertEqual({error, {tls, options}}, Answer),
+        ?assertEqual(Before, socket:which_sockets(self()))
+    after
+        minato_backend_server:stop(Server)
+    end.
+
 tls(Options) ->
     #{user => ~"minato", ssl => true, ssl_options => [{verify, verify_peer} | Options]}.
 
 %% `m:ssl` takes a password as a string or a fun, and repeats anything else.
+%% A certificate `public_key` decodes as it was written but not as `m:ssl` reads
+%% it: its basic constraints are not a valid extension value.
+unusable_cert_der() ->
+    #'Certificate'{tbsCertificate = Tbs} =
+        Cert = public_key:pkix_decode_cert(cert_der(), plain),
+    Extensions = [
+        case Extension of
+            #'Extension'{extnID = ?'id-ce-basicConstraints'} ->
+                Extension#'Extension'{extnValue = <<4, 1, 0>>};
+            _Other ->
+                Extension
+        end
+     || Extension <- Tbs#'TBSCertificate'.extensions
+    ],
+    Unusable = Cert#'Certificate'{tbsCertificate = Tbs#'TBSCertificate'{extensions = Extensions}},
+    public_key:pkix_encode('Certificate', Unusable, plain).
+
 -spec wrong_password() -> dynamic().
 wrong_password() ->
     {password, {"PWSECRET"}}.

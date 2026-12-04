@@ -7,6 +7,7 @@ what is under test is what the supervisor and the pool print, not a login.
 """.
 
 -include_lib("eunit/include/eunit.hrl").
+-include_lib("public_key/include/public_key.hrl").
 
 -export([log/2]).
 
@@ -290,9 +291,15 @@ crash_report(_Event) -> false.
 holds(Term) ->
     holds(Term, ?PROBE).
 
+%% The private exponent, which no certificate holds, looked for as the bytes of
+%% the DER and as the integer of a decoded key.
 holds(Term, {der, Der}) ->
-    Bytes = string:join([integer_to_list(Byte) || <<Byte>> <= binary:part(Der, 40, 24)], ","),
-    string:find(io_lib:format("~0tp", [Term]), Bytes) =/= nomatch;
+    #'RSAPrivateKey'{privateExponent = Exponent} = public_key:der_decode('RSAPrivateKey', Der),
+    Part = binary:part(binary:encode_unsigned(Exponent), 10, 24),
+    Bytes = string:join([integer_to_list(Byte) || <<Byte>> <= Part], ","),
+    Printed = io_lib:format("~0tp", [Term]),
+    string:find(Printed, Bytes) =/= nomatch orelse
+        string:find(Printed, integer_to_list(Exponent)) =/= nomatch;
 holds(Term, Secret) ->
     string:find(io_lib:format("~0tp", [Term]), binary_to_list(Secret)) =/= nomatch.
 

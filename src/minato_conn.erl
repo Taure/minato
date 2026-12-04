@@ -475,9 +475,10 @@ asked for are a session the caller believes it has.
 `verify_none`, the handshake is not paused with `{handshake, hello}`, and no
 session is kept for another connection or resumed from one: `reuse_sessions`
 is `false`, `session_tickets` is `disabled`, there is no `reuse_session`
-or `use_ticket`, and a `key` or `cert`, given alone or in `certs_keys`, is one
+or `use_ticket`, a `key` or `cert`, given alone or in `certs_keys`, is one
 `m:ssl` can use: a certificate that decodes, and a key that decodes or names an
-algorithm `m:ssl` signs with; and `connect_timeout`, `timeout` and `cancel_timeout` are
+algorithm `m:ssl` signs with, and there is no `receiver_spawn_opts` or
+`sender_spawn_opts`; and `connect_timeout`, `timeout` and `cancel_timeout` are
 each a number of milliseconds, an integer that is not negative, or `infinity`.
 
 Anything else answers `{error, {invalid_option, Key}}` for the first key that
@@ -569,6 +570,10 @@ tls_shaped([{cert, Cert} | Rest]) ->
     decodes_certs(Cert) andalso tls_shaped(Rest);
 tls_shaped([{certs_keys, Pairs} | Rest]) ->
     usable_pairs(Pairs) andalso tls_shaped(Rest);
+tls_shaped([{Spawn, _Opts} | _Rest]) when
+    Spawn =:= receiver_spawn_opts; Spawn =:= sender_spawn_opts
+->
+    false;
 tls_shaped([{Name, _Value} | Rest]) when is_atom(Name) ->
     tls_shaped(Rest);
 tls_shaped([Name | Rest]) when is_atom(Name) ->
@@ -624,7 +629,7 @@ each_decodes(_Improper) -> false.
 
 -spec decodes_cert(term()) -> boolean().
 decodes_cert(Der) when is_binary(Der) ->
-    try public_key:pkix_decode_cert(Der, plain) of
+    try public_key:pkix_decode_cert(Der, otp) of
         _Cert -> true
     catch
         _Class:_Reason -> false
@@ -1656,15 +1661,18 @@ upgraded({_Transport, Socket}, Options, Timeout) ->
         {ok, Upgraded} -> {ok, Upgraded};
         {error, Reason} -> {error, Reason}
     catch
-        exit:_Crashed -> {error, crashed}
+        exit:_Crashed -> {error, crashed};
+        _Class:_Raised -> {error, options}
     end.
 
 %% `m:ssl` refuses an option by repeating it, and for `key`, `password` or
 %% `certs_keys` what it repeats is the secret. Only the option's name is kept.
+%% Any other reason is kept only if it is known to hold no option, an alert from
+%% the server or an atom, and otherwise only by the name it starts with.
 %% A crash of the connection process is caught above for the same reason: its
 %% reason holds the arguments of the call that crashed, which are the options.
-%% Nothing known reaches it since keys are checked before they are handed
-%% over, but `m:ssl` can still crash on what a server sends.
+%% An option `m:ssl` raises on in the caller is caught with it, so the plain
+%% socket is closed rather than left open, once per retry of a listener.
 -spec refused_tls(term()) -> term().
 refused_tls({options, {Name, _Value, {error, Why}}}) when is_atom(Name), is_atom(Why) ->
     {options, {Name, Why}};
@@ -1672,8 +1680,14 @@ refused_tls({options, Refused}) when is_tuple(Refused), is_atom(element(1, Refus
     {options, element(1, Refused)};
 refused_tls({options, _Refused}) ->
     options;
-refused_tls(Reason) ->
-    Reason.
+refused_tls(Reason) when is_atom(Reason) ->
+    Reason;
+refused_tls({tls_alert, {Alert, Description}} = Reason) when is_atom(Alert), is_list(Description) ->
+    Reason;
+refused_tls(Reason) when is_tuple(Reason), tuple_size(Reason) > 0, is_atom(element(1, Reason)) ->
+    element(1, Reason);
+refused_tls(_Reason) ->
+    refused.
 
 -spec new(transport(), socket(), plain_socket(), opts()) -> conn().
 new(Transport, Socket, Plain, Opts) ->

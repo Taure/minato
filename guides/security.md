@@ -285,10 +285,13 @@ could not read, and a crash of the TLS connection process as `{tls, crashed}`:
 the option's name, never its value.
 
 What `ssl` is handed it is handed as given, and what `ssl` reports is its own.
-On OTP 28 the supervisor of each TLS connection prints the options the
-connection was started with in its progress report, so a node logging at
-`debug` writes an `srp_identity` given in `ssl_options` there. OTP 29 does not
-print them.
+On OTP 28 the supervisor of each TLS connection logs, at `info`, a progress
+report holding the options as given to `ssl`: an inline `key` or `certs_keys`
+key, an engine key's `key_id` and `password`, and an `srp_identity`. A node
+logging at `info` writes the private key there once for each connection
+opened. On OTP 28 give the key as `keyfile`, with its `password`: the report
+then holds only the path, and `ssl` keeps the password as a fun. OTP 29 does
+not print them.
 
 This is hygiene for logs and reports, not a security boundary. Anyone who can
 run code on the node, from a remote shell or otherwise, can still read the
