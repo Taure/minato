@@ -147,6 +147,33 @@ init_per_suite(Config) ->
             {skip, {no_server, Reason}}
     end.
 
+%% Cases about what the next borrower of a connection finds. The pool prefers a
+%% connection that has had time to be reset over the one just given back, so
+%% with a second connection to lend these would pass without reaching the reset
+%% they are about. One connection makes the next borrower the one they mean.
+-spec one_connection() -> [atom()].
+one_connection() ->
+    [
+        a_setting_does_not_reach_the_next_borrower,
+        a_session_default_does_not_reach_the_next_borrower,
+        an_advisory_lock_does_not_reach_the_next_borrower,
+        a_listen_does_not_reach_the_next_borrower,
+        a_temporary_table_does_not_reach_the_next_borrower,
+        a_held_cursor_does_not_reach_the_next_borrower,
+        a_cached_statement_survives_the_reset,
+        a_role_does_not_reach_the_next_borrower,
+        a_search_path_does_not_reach_the_next_borrower,
+        an_unread_answer_does_not_reach_the_next_borrower,
+        an_unread_answer_does_not_reach_a_later_borrower,
+        a_statement_prepared_with_sql_closes_the_connection,
+        a_refused_reset_is_tried_again_on_another_connection,
+        a_checkout_that_runs_out_of_time_leaves_nothing_borrowed,
+        a_forged_reset_does_not_pass_for_the_real_one,
+        a_connection_given_back_in_a_failed_transaction_is_reset,
+        an_unread_begin_does_not_reach_the_next_borrower,
+        a_stale_idle_term_inside_a_transaction_is_not_lent_again
+    ].
+
 -spec end_per_suite([{atom(), term()}]) -> ok.
 end_per_suite(_Config) ->
     ok = application:stop(minato).
@@ -178,9 +205,16 @@ init_per_testcase(a_connection_older_than_max_age_is_retired, Config) ->
     }),
     ok = filled(?POOL, 1, 100),
     Config;
-init_per_testcase(_Case, Config) ->
-    {ok, _Pid} = minato:start_pool(?POOL, #{size => 2, min_size => 2, connection => connection()}),
-    ok = filled(?POOL, 2, 100),
+init_per_testcase(Case, Config) ->
+    Size =
+        case lists:member(Case, one_connection()) of
+            true -> 1;
+            false -> 2
+        end,
+    {ok, _Pid} = minato:start_pool(?POOL, #{
+        size => Size, min_size => Size, connection => connection()
+    }),
+    ok = filled(?POOL, Size, 100),
     {ok, _Results} = minato:simple(?POOL, ~"TRUNCATE minato_pool_rows"),
     Config.
 

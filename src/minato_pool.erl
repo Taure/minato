@@ -68,7 +68,13 @@ on for security, such as `search_path`, therefore belongs in the connection's
 The reset is sent when the connection comes back and its answer is read by the
 next borrower, as the first thing `checkout/2` does. The pool therefore never
 waits on a socket for it, and a connection that sat idle for longer than a round
-trip costs the borrower nothing extra. Only the reset's own answer is accepted:
+trip costs the borrower nothing extra. So the pool lends the most recently
+returned connection that came back at least 2 ms ago, and the one that came back
+longest ago if none did, rather than the one just given back: statements run
+back to back, each borrowing on its own, then do not each wait out the last
+one's reset. While they keep coming that fast they are spread over the
+connections returned in the last 2 ms, so those stay open; once they slow down,
+one connection serves them again and `max_idle` closes the rest. Only the reset's own answer is accepted:
 its command tags in order, ending with a value chosen afresh each time the
 connection comes back, then an idle `ReadyForQuery`. A connection on which
 something else answers first, because the last borrower gave it back with
@@ -108,7 +114,7 @@ connection's `timeout` unless `socket_options` says otherwise.
     stats/1
 ]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
--export([limit/1, options/0]).
+-export([limit/1, options/0, rested/2]).
 
 -include_lib("kernel/include/logger.hrl").
 
@@ -123,6 +129,9 @@ connection's `timeout` unless `socket_options` says otherwise.
 -define(SWEEP_INTERVAL, 5000).
 -define(DEFAULT_CHECKOUT_TIMEOUT, 5000).
 -define(OPTIONS, [connection, disconnected, max_age, max_idle, min_size, size]).
+%% How long a returned connection rests before it is preferred, in microseconds:
+%% time enough for its reset to be answered over a network inside a datacentre.
+-define(RESTED, 2000).
 -define(MINIMUM_BACKOFF, 100).
 -define(MAXIMUM_BACKOFF, 30000).
 -define(RESET,
@@ -296,7 +305,7 @@ separate because one of them is a problem and the other is the pool working.
 
 -type waiter() :: {gen_server:from(), pid(), reference(), integer() | infinity}.
 
--type idle() :: {minato_conn:conn(), Since :: integer(), [expected()]}.
+-type idle() :: {minato_conn:conn(), SinceMicroseconds :: integer(), [expected()]}.
 
 -type lent() :: {ok, minato_conn:conn(), [expected()], Size :: pos_integer()}.
 
@@ -883,7 +892,16 @@ terminate(_Reason, #state{idle = Idle}) ->
 %%----------------------------------------------------------------------
 
 -doc """
-The most recently returned idle connection.
+The most recently returned idle connection that has rested.
+
+A connection's reset is answered to whoever borrows it next, so one lent the
+moment it came back makes its borrower wait out the reset's round trip. Back to
+back statements from one caller do exactly that. So the most recently returned
+connection that came back at least `?RESTED` ago is preferred, and if none did,
+the one that has rested longest. The reset is the same either way and is read
+the same way: only which connection waits for it changes. The most recently
+returned is still preferred among those that have rested, so spare connections
+go unused and `max_idle` can close them.
 
 A connection can die while it sits in the pool and nothing announces it. The
 borrower finds out, because it reads the answer to the connection's reset before
@@ -894,8 +912,26 @@ does not become one failed statement per pooled connection.
     {ok, minato_conn:conn(), [expected()], #state{}} | {none, #state{}}.
 lendable(#state{idle = []} = State) ->
     {none, State};
-lendable(#state{idle = [{Conn, _Since, Expected} | Rest]} = State) ->
+lendable(#state{idle = Idle} = State) ->
+    Cutoff = erlang:monotonic_time(microsecond) - ?RESTED,
+    {{Conn, _Since, Expected}, Rest} = rested(Idle, Cutoff),
     {ok, Conn, Expected, State#state{idle = Rest}}.
+
+-doc false.
+%% Which of the idle connections, newest first, to lend when those given back
+%% after `Cutoff` are still being reset: the newest that is not, or else the
+%% oldest. The rest keep their order.
+-spec rested([idle(), ...], integer()) -> {idle(), [idle()]}.
+rested(Idle, Cutoff) ->
+    rested(Idle, Cutoff, []).
+
+-spec rested([idle(), ...], integer(), [idle()]) -> {idle(), [idle()]}.
+rested([{_Conn, Since, _Expected} = Held | Rest], Cutoff, Passed) when Since =< Cutoff ->
+    {Held, oldest_first(Passed, Rest)};
+rested([Held], _Cutoff, Passed) ->
+    {Held, oldest_first(Passed, [])};
+rested([Held | Rest], Cutoff, Passed) ->
+    rested(Rest, Cutoff, [Held | Passed]).
 
 -spec lending(#state{}, minato_conn:conn(), [expected()], pid()) -> {reply, term(), #state{}}.
 lending(State, Conn, Expected, Pid) ->
@@ -1076,7 +1112,7 @@ reset_sent(#state{waiting = Waiting} = State, Conn, Expected) ->
                     Lent
             end;
         {empty, _Rest} ->
-            Since = erlang:monotonic_time(millisecond),
+            Since = erlang:monotonic_time(microsecond),
             State#state{idle = [{Conn, Since, Expected} | State#state.idle]}
     end.
 
@@ -1288,8 +1324,8 @@ swept(#state{max_idle = infinity} = State) ->
 swept(#state{idle = Idle, min_size = Floor} = State) when length(Idle) =< Floor ->
     State;
 swept(#state{idle = Idle, min_size = Floor, max_idle = MaxIdle} = State) ->
-    Now = erlang:monotonic_time(millisecond),
-    {Keep, Stale} = idle_split(oldest_first(Idle, []), Now - MaxIdle, Floor, [], []),
+    Now = erlang:monotonic_time(microsecond),
+    {Keep, Stale} = idle_split(oldest_first(Idle, []), Now - MaxIdle * 1000, Floor, [], []),
     _ = [closed(State, Conn) || Conn <- Stale],
     State#state{idle = Keep}.
 
