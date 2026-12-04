@@ -114,7 +114,15 @@ connection's `timeout` unless `socket_options` says otherwise.
     stop/1,
     stats/1
 ]).
--export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
+-export([
+    init/1,
+    handle_call/3,
+    handle_cast/2,
+    handle_info/2,
+    terminate/2,
+    code_change/3,
+    format_status/1
+]).
 -export([limit/1, options/0, rested/2]).
 
 -include_lib("kernel/include/logger.hrl").
@@ -882,6 +890,15 @@ kind(_Why) -> unnamed.
 -spec down(term()) -> atom().
 down(Reason) when is_atom(Reason) -> Reason;
 down(_Reason) -> crashed.
+
+%% An idle connection is stamped with when it came back, and a version before
+%% this one stamped it in milliseconds rather than microseconds. Either way the
+%% stamps are made now on a code change: a connection then rests and ages from
+%% the upgrade, which costs one `max_idle` at most and reads no unit wrongly.
+-spec code_change(term(), #state{}, term()) -> {ok, #state{}}.
+code_change(_OldVsn, #state{idle = Idle} = State, _Extra) ->
+    Now = erlang:monotonic_time(microsecond),
+    {ok, State#state{idle = [{Conn, Now, Expected} || {Conn, _Since, Expected} <- Idle]}}.
 
 -spec terminate(term(), #state{}) -> ok.
 terminate(_Reason, #state{idle = Idle}) ->

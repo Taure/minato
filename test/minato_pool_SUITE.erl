@@ -21,6 +21,8 @@ Skips when no server answers.
 -export([
     a_query_runs_through_the_pool/1,
     a_failing_statement_does_not_cost_the_connection/1,
+    a_connection_is_kept_until_max_idle_has_passed/1,
+    a_pool_upgraded_in_place_still_closes_what_nobody_wants/1,
     a_connection_just_given_back_is_lent_after_one_that_has_rested/1,
     a_rested_connection_lent_from_behind_another_is_reset/1,
     a_transaction_holds_one_connection/1,
@@ -108,6 +110,8 @@ all() ->
         a_pool_told_to_wait_waits,
         a_connection_nobody_wants_is_closed_down_to_the_floor,
         a_pool_that_grew_gives_the_connections_back,
+        a_connection_is_kept_until_max_idle_has_passed,
+        a_pool_upgraded_in_place_still_closes_what_nobody_wants,
         a_setting_does_not_reach_the_next_borrower,
         a_session_default_does_not_reach_the_next_borrower,
         an_advisory_lock_does_not_reach_the_next_borrower,
@@ -198,6 +202,10 @@ init_per_testcase(a_connection_nobody_wants_is_closed_down_to_the_floor, Config)
     Config;
 init_per_testcase(a_pool_that_grew_gives_the_connections_back, Config) ->
     Config;
+init_per_testcase(a_connection_is_kept_until_max_idle_has_passed, Config) ->
+    Config;
+init_per_testcase(a_pool_upgraded_in_place_still_closes_what_nobody_wants, Config) ->
+    Config;
 init_per_testcase(a_pool_opens_only_its_floor_before_anybody_asks, Config) ->
     Config;
 init_per_testcase(a_pool_grows_when_a_caller_finds_none_free, Config) ->
@@ -238,6 +246,10 @@ end_per_testcase(a_connection_nobody_wants_is_closed_down_to_the_floor, _Config)
     ok = minato:stop_pool(minato_idle_pool);
 end_per_testcase(a_pool_that_grew_gives_the_connections_back, _Config) ->
     ok = minato:stop_pool(minato_grew_pool);
+end_per_testcase(a_connection_is_kept_until_max_idle_has_passed, _Config) ->
+    ok = minato:stop_pool(minato_kept_pool);
+end_per_testcase(a_pool_upgraded_in_place_still_closes_what_nobody_wants, _Config) ->
+    ok = minato:stop_pool(minato_upgraded_pool);
 end_per_testcase(a_pool_opens_only_its_floor_before_anybody_asks, _Config) ->
     ok = minato:stop_pool(minato_floor_pool);
 end_per_testcase(a_pool_grows_when_a_caller_finds_none_free, _Config) ->
@@ -874,6 +886,56 @@ a_connection_nobody_wants_is_closed_down_to_the_floor(_Config) ->
     {ok, Conn} = minato_pool:checkout(minato_idle_pool),
     ok = minato_pool:checkin(minato_idle_pool, Conn),
     ?assertMatch({ok, #{rows := [{1}]}}, minato:query(minato_idle_pool, ~"SELECT 1", [])).
+
+%% `max_idle` is in milliseconds and the idle stamps in microseconds: a connection
+%% idle for a fraction of `max_idle` stays, and one idle for longer goes.
+-spec a_connection_is_kept_until_max_idle_has_passed([{atom(), term()}]) -> ok.
+a_connection_is_kept_until_max_idle_has_passed(_Config) ->
+    Pool = grown(minato_kept_pool, 1000),
+    timer:sleep(50),
+    Pool ! sweep,
+    ?assertMatch(#{idle := 2}, minato:stats(minato_kept_pool)),
+    timer:sleep(1000),
+    Pool ! sweep,
+    ?assertMatch(#{idle := 1}, minato:stats(minato_kept_pool)).
+
+%% A pool upgraded in place from a version that stamped its idle connections in
+%% milliseconds still closes them once `max_idle` has passed.
+-spec a_pool_upgraded_in_place_still_closes_what_nobody_wants([{atom(), term()}]) -> ok.
+a_pool_upgraded_in_place_still_closes_what_nobody_wants(_Config) ->
+    Pool = grown(minato_upgraded_pool, 100),
+    ok = sys:suspend(Pool),
+    _ = sys:replace_state(Pool, fun in_milliseconds/1),
+    ok = sys:change_code(Pool, minato_pool, previous, []),
+    ok = sys:resume(Pool),
+    timer:sleep(200),
+    Pool ! sweep,
+    ?assertMatch(#{idle := 1}, minato:stats(minato_upgraded_pool)).
+
+%% A pool of two with a floor of one, both connections idle.
+-spec grown(atom(), pos_integer()) -> pid().
+grown(Name, MaxIdle) ->
+    {ok, _Pid} = minato:start_pool(Name, #{
+        size => 2, min_size => 1, max_idle => MaxIdle, connection => connection()
+    }),
+    ok = filled(Name, 1, 200),
+    {ok, One} = minato_pool:checkout(Name, ?TIMEOUT),
+    {ok, Two} = minato_pool:checkout(Name, ?TIMEOUT),
+    ok = minato_pool:checkin(Name, One),
+    ok = minato_pool:checkin(Name, Two),
+    ok = filled(Name, 2, 200),
+    pool_pid(Name).
+
+%% The pool's state with its idle stamps as an older version kept them, found
+%% as the one field that is a list of `{Conn, Since, Expected}`.
+-spec in_milliseconds(dynamic()) -> dynamic().
+in_milliseconds(State) ->
+    list_to_tuple([milliseconds(Field) || Field <- tuple_to_list(State)]).
+
+milliseconds([{_Conn, Since, Expected} | _] = Idle) when is_integer(Since), is_list(Expected) ->
+    [{Conn, Stamp div 1000, Kept} || {Conn, Stamp, Kept} <- Idle];
+milliseconds(Field) ->
+    Field.
 
 -spec a_pool_that_grew_gives_the_connections_back([{atom(), term()}]) -> ok.
 a_pool_that_grew_gives_the_connections_back(_Config) ->
