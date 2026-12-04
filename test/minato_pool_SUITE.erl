@@ -21,6 +21,8 @@ Skips when no server answers.
 -export([
     a_query_runs_through_the_pool/1,
     a_failing_statement_does_not_cost_the_connection/1,
+    a_connection_just_given_back_is_lent_after_one_that_has_rested/1,
+    a_rested_connection_lent_from_behind_another_is_reset/1,
     a_transaction_holds_one_connection/1,
     a_rolled_back_transaction_reports_its_reason/1,
     a_result_is_read_a_fetch_at_a_time_through_a_cursor/1,
@@ -119,6 +121,8 @@ all() ->
         an_unread_answer_does_not_reach_a_later_borrower,
         a_statement_prepared_with_sql_closes_the_connection,
         a_refused_reset_is_tried_again_on_another_connection,
+        a_connection_just_given_back_is_lent_after_one_that_has_rested,
+        a_rested_connection_lent_from_behind_another_is_reset,
         a_checkout_that_runs_out_of_time_leaves_nothing_borrowed,
         a_checkout_with_no_time_left_leaves_nothing_borrowed,
         an_unread_error_does_not_reach_the_next_borrower,
@@ -147,6 +151,10 @@ init_per_suite(Config) ->
             {skip, {no_server, Reason}}
     end.
 
+-spec end_per_suite([{atom(), term()}]) -> ok.
+end_per_suite(_Config) ->
+    ok = application:stop(minato).
+
 %% Cases about what the next borrower of a connection finds. The pool prefers a
 %% connection that has had time to be reset over the one just given back, so
 %% with a second connection to lend these would pass without reaching the reset
@@ -154,6 +162,9 @@ init_per_suite(Config) ->
 -spec one_connection() -> [atom()].
 one_connection() ->
     [
+        a_failing_statement_does_not_cost_the_connection,
+        a_connection_given_back_mid_transaction_is_reset,
+        a_cancelled_statement_does_not_cost_a_connection,
         a_setting_does_not_reach_the_next_borrower,
         a_session_default_does_not_reach_the_next_borrower,
         an_advisory_lock_does_not_reach_the_next_borrower,
@@ -173,10 +184,6 @@ one_connection() ->
         an_unread_begin_does_not_reach_the_next_borrower,
         a_stale_idle_term_inside_a_transaction_is_not_lent_again
     ].
-
--spec end_per_suite([{atom(), term()}]) -> ok.
-end_per_suite(_Config) ->
-    ok = application:stop(minato).
 
 -spec init_per_testcase(atom(), [{atom(), term()}]) -> [{atom(), term()}].
 init_per_testcase(a_pool_with_no_server_stays_up, Config) ->
@@ -313,7 +320,7 @@ a_connection_given_back_mid_transaction_is_reset(_Config) ->
     {ok, Open} = minato_txn:open(Conn),
     {ok, _Result, Written} = insert(Open, ~"a"),
     ok = minato_pool:checkin(?POOL, Written),
-    ok = filled(?POOL, 2, 100),
+    ok = filled(?POOL, 1, 100),
     ?assertEqual([], names()),
     {ok, Again} = minato_pool:checkout(?POOL),
     ?assertEqual(idle, minato_txn:status(Again)),
@@ -557,12 +564,55 @@ a_statement_prepared_with_sql_closes_the_connection(_Config) ->
 
 -spec a_refused_reset_is_tried_again_on_another_connection([{atom(), term()}]) -> ok.
 a_refused_reset_is_tried_again_on_another_connection(_Config) ->
+    #{disconnects := Before} = minato:stats(?POOL),
     {ok, Conn} = minato_pool:checkout(?POOL),
     ok = left_copying(Conn),
     {ok, Next} = minato_pool:checkout(?POOL),
     {ok, #{rows := Rows}, Read} = minato_query:query(Next, ~"SELECT 1::int4", []),
     ok = minato_pool:checkin(?POOL, Read),
-    ?assertEqual([{1}], Rows).
+    ?assertEqual([{1}], Rows),
+    ?assertMatch(#{disconnects := After} when After =:= Before + 1, minato:stats(?POOL)).
+
+%% On two connections: the one given back just now waits out its reset, so the
+%% other is lent, and once both have rested the more recent one is.
+-spec a_connection_just_given_back_is_lent_after_one_that_has_rested([{atom(), term()}]) -> ok.
+a_connection_just_given_back_is_lent_after_one_that_has_rested(_Config) ->
+    ?assert(lists:any(fun(_Try) -> back_to_back() end, lists:seq(1, 5))),
+    timer:sleep(5),
+    Last = backend(),
+    timer:sleep(5),
+    ?assertEqual(Last, backend()).
+
+%% A connection lent from behind a fresher one still has its reset read: the
+%% setting its last borrower left is gone.
+-spec a_rested_connection_lent_from_behind_another_is_reset([{atom(), term()}]) -> ok.
+a_rested_connection_lent_from_behind_another_is_reset(_Config) ->
+    {ok, Fresh} = minato_pool:checkout(?POOL),
+    {ok, Dirty} = minato_pool:checkout(?POOL),
+    {ok, #{rows := [{Backend}]}, Asked} = minato_query:query(Dirty, ~"SELECT pg_backend_pid()", []),
+    {ok, _Results, Set} = minato_query:simple(Asked, ~"SET search_path = pg_catalog"),
+    ok = minato_pool:checkin(?POOL, Set),
+    timer:sleep(20),
+    ok = minato_pool:checkin(?POOL, Fresh),
+    {ok, Next} = minato_pool:checkout(?POOL),
+    {ok, #{rows := [{Same}]}, Checked} = minato_query:query(Next, ~"SELECT pg_backend_pid()", []),
+    {ok, #{rows := Rows}, Probed} = minato_query:query(
+        Checked, ~"SELECT current_setting('search_path')", []
+    ),
+    ok = minato_pool:checkin(?POOL, Probed),
+    ?assertEqual(Backend, Same),
+    ?assertMatch([{Path}] when Path =/= ~"pg_catalog", Rows).
+
+back_to_back() ->
+    timer:sleep(5),
+    First = backend(),
+    First =/= backend().
+
+backend() ->
+    {ok, Conn} = minato_pool:checkout(?POOL),
+    {ok, #{rows := [{Pid}]}, Read} = minato_query:query(Conn, ~"SELECT pg_backend_pid()", []),
+    ok = minato_pool:checkin(?POOL, Read),
+    Pid.
 
 -spec a_checkout_that_runs_out_of_time_leaves_nothing_borrowed([{atom(), term()}]) -> ok.
 a_checkout_that_runs_out_of_time_leaves_nothing_borrowed(_Config) ->
@@ -767,7 +817,7 @@ a_cancelled_statement_does_not_cost_a_connection(_Config) ->
     Opts = #{timeout => 300},
     Answer = minato:query(?POOL, ~"SELECT pg_sleep(30)", [], Opts),
     ?assertMatch({error, {pgsql_error, #{code := ~"57014"}}}, Answer),
-    ok = settled(2, 200),
+    ok = settled(1, 200),
     ?assertMatch(#{disconnects := Before, borrowed := 0}, minato:stats(?POOL)),
     ?assertMatch({ok, #{rows := [{1}]}}, minato:query(?POOL, ~"SELECT 1", [])).
 
@@ -962,9 +1012,8 @@ waited_for(Pool, Attempts) ->
     end.
 
 %% What `Probe` finds on the connection the next borrower gets, after `Setup` ran
-%% on it and it went back to the pool. The idle connections are lent most recent
-%% first, so the next borrower gets the same backend, which is asserted rather
-%% than assumed.
+%% on it and it went back to the pool. On a pool of one the next borrower gets
+%% the same backend, which is asserted rather than assumed.
 left_behind(Setup, Probe) ->
     {ok, Conn} = minato_pool:checkout(?POOL),
     {ok, #{rows := [{Backend}]}, Asked} = minato_query:query(Conn, ~"SELECT pg_backend_pid()", []),

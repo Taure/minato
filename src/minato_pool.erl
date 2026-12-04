@@ -74,16 +74,17 @@ longest ago if none did, rather than the one just given back: statements run
 back to back, each borrowing on its own, then do not each wait out the last
 one's reset. While they keep coming that fast they are spread over the
 connections returned in the last 2 ms, so those stay open; once they slow down,
-one connection serves them again and `max_idle` closes the rest. Only the reset's own answer is accepted:
-its command tags in order, ending with a value chosen afresh each time the
-connection comes back, then an idle `ReadyForQuery`. A connection on which
-something else answers first, because the last borrower gave it back with
-answers it never read, is closed, and so is one the server refuses the reset on
-and one whose answer does not come back because the server ended it while it
-sat in the pool. The checkout then tries the next connection, up to the pool's
-size and once more, before it returns `{error, {session_reset, Why}}`. A server
-error in `Why` carries only its SQLSTATE `code`, since the rest of it may quote
-what the last borrower ran.
+one connection serves them again and `max_idle` closes the rest.
+
+Only the reset's own answer is accepted: its command tags in order, ending with
+a value chosen afresh each time the connection comes back, then an idle
+`ReadyForQuery`. A connection on which something else answers first, because the
+last borrower gave it back with answers it never read, is closed, and so is one
+the server refuses the reset on and one whose answer does not come back because
+the server ended it while it sat in the pool. The checkout then tries the next
+connection, up to the pool's size and once more, before it returns
+`{error, {session_reset, Why}}`. A server error in `Why` carries only its
+SQLSTATE `code`, since the rest of it may quote what the last borrower ran.
 
 A connection driven with `minato_conn:send/2` and `minato_conn:next/2` therefore
 costs a reconnect if it is checked in with answers unread. Discard it instead.
@@ -131,7 +132,7 @@ connection's `timeout` unless `socket_options` says otherwise.
 -define(OPTIONS, [connection, disconnected, max_age, max_idle, min_size, size]).
 %% How long a returned connection rests before it is preferred, in microseconds:
 %% time enough for its reset to be answered over a network inside a datacentre.
--define(RESTED, 2000).
+-define(RESTED_MICROSECONDS, 2000).
 -define(MINIMUM_BACKOFF, 100).
 -define(MAXIMUM_BACKOFF, 30000).
 -define(RESET,
@@ -897,7 +898,7 @@ The most recently returned idle connection that has rested.
 A connection's reset is answered to whoever borrows it next, so one lent the
 moment it came back makes its borrower wait out the reset's round trip. Back to
 back statements from one caller do exactly that. So the most recently returned
-connection that came back at least `?RESTED` ago is preferred, and if none did,
+connection that came back at least 2 ms ago is preferred, and if none did,
 the one that has rested longest. The reset is the same either way and is read
 the same way: only which connection waits for it changes. The most recently
 returned is still preferred among those that have rested, so spare connections
@@ -913,14 +914,14 @@ does not become one failed statement per pooled connection.
 lendable(#state{idle = []} = State) ->
     {none, State};
 lendable(#state{idle = Idle} = State) ->
-    Cutoff = erlang:monotonic_time(microsecond) - ?RESTED,
+    Cutoff = erlang:monotonic_time(microsecond) - ?RESTED_MICROSECONDS,
     {{Conn, _Since, Expected}, Rest} = rested(Idle, Cutoff),
     {ok, Conn, Expected, State#state{idle = Rest}}.
 
 -doc false.
-%% Which of the idle connections, newest first, to lend when those given back
-%% after `Cutoff` are still being reset: the newest that is not, or else the
-%% oldest. The rest keep their order.
+%% Exported for its tests. Which of the idle connections, newest first, to lend
+%% when those given back after `Cutoff` are still being reset: the newest that
+%% is not, or else the oldest. The rest keep their order.
 -spec rested([idle(), ...], integer()) -> {idle(), [idle()]}.
 rested(Idle, Cutoff) ->
     rested(Idle, Cutoff, []).
