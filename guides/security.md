@@ -248,7 +248,8 @@ refused: `detail` holds the row that broke a constraint and `message` the input
 that would not parse. In a query event the error keeps the fields that name
 things, `code`, `constraint`, `table` and the like, and loses those two and the
 rest. The `{error, {pgsql_error, Fields}}` a caller is returned is narrowed the
-same way, keeping also `position`, `file` and `line`, with `message` there as
+same way, keeping also the fields that point into the statement or the server,
+`position`, `internal_position`, `file` and `line`, with `message` there as
 `<<"redacted">>`: a caller who logs the error, or crashes on a `badmatch` with
 it, would otherwise print the row. Match on `code` and `constraint`, which is
 what they are for. A parameter that would not encode is raised with `redacted`

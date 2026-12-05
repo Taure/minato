@@ -48,9 +48,11 @@ with completely different fixes that look identical in a query latency graph.
   not parse. A parameter that would not encode raises `{minato_codec, #{type :=
   _, reason := _, value := redacted}}`, in the event and to the caller alike,
   because an uncaught raise ends up in a crash report. Frames in an event's
-  `stacktrace` carry an arity, never arguments. The caller is still returned
-  the whole `{error, {pgsql_error, Fields}}`. To have all of it in events and
-  raises, on a development node or during an incident:
+  `stacktrace` carry an arity, never arguments. The caller is returned
+  `{error, {pgsql_error, Fields}}` narrowed the same way, keeping also the
+  fields that point into the statement, with `message` as `<<"redacted">>`. To
+  have all of it in events, raises and returned errors, on a development node or
+  during an incident:
 
   ```erlang
   {minato, [{log_values, true}]}

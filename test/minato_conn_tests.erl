@@ -685,9 +685,13 @@ a_server_that_declines_tls_is_refused_test() ->
     minato_backend_server:stop(Server).
 
 an_error_response_during_startup_is_returned_test() ->
-    Refusal = #{code => ~"28P01", message => ~"password authentication failed"},
+    Refusal = #{
+        code => ~"28P01",
+        message => <<"password authentication failed for user \"tenant_acme\"">>,
+        detail => ~"tenant_acme"
+    },
     {Server, Result} = connects([[{error_response, Refusal}]], #{password => ~"wrong"}),
-    ?assertMatch({error, {pgsql_error, #{code := ~"28P01"}}}, Result),
+    ?assertEqual({error, {pgsql_error, #{code => ~"28P01", message => ~"redacted"}}}, Result),
     minato_backend_server:stop(Server).
 
 an_error_response_after_authentication_is_returned_without_what_it_quotes_test() ->
