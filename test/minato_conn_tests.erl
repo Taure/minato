@@ -540,9 +540,17 @@ a_cleartext_password_is_refused_on_a_plain_socket_test() ->
     ?assertMatch([{startup, _Parameters}, terminate], minato_backend_server:received(Server)),
     minato_backend_server:stop(Server).
 
-an_md5_password_is_answered_test() ->
+an_md5_password_is_refused_on_a_plain_socket_test() ->
+    {Server, Result} = connects([[{authentication_md5_password, ~"salt"}]], #{
+        password => ~"pencil"
+    }),
+    ?assertEqual({error, {auth_method_refused, md5}}, Result),
+    ?assertMatch([{startup, _Parameters}, terminate], minato_backend_server:received(Server)),
+    minato_backend_server:stop(Server).
+
+an_md5_password_is_answered_on_a_plain_socket_when_auth_lists_it_test() ->
     Script = [[{authentication_md5_password, ~"salt"}], ?READY],
-    {Server, {ok, Conn}} = connects(Script, #{password => ~"pencil"}),
+    {Server, {ok, Conn}} = connects(Script, #{password => ~"pencil", auth => [md5]}),
     ok = minato_conn:close(Conn),
     ?assertMatch(
         [{startup, _Parameters}, {password_message, _Digest} | _],
@@ -552,8 +560,8 @@ an_md5_password_is_answered_test() ->
 
 a_password_given_as_a_string_is_answered_as_its_binary_test() ->
     Script = [[{authentication_md5_password, ~"salt"}], ?READY],
-    {Text, {ok, AsText}} = connects(Script, #{password => "pencil"}),
-    {Binary, {ok, AsBinary}} = connects(Script, #{password => ~"pencil"}),
+    {Text, {ok, AsText}} = connects(Script, #{password => "pencil", auth => [md5]}),
+    {Binary, {ok, AsBinary}} = connects(Script, #{password => ~"pencil", auth => [md5]}),
     ok = minato_conn:close(AsText),
     ok = minato_conn:close(AsBinary),
     ?assertEqual(digest(Binary), digest(Text)),
@@ -562,8 +570,8 @@ a_password_given_as_a_string_is_answered_as_its_binary_test() ->
 
 a_password_fun_answering_a_string_is_answered_as_its_binary_test() ->
     Script = [[{authentication_md5_password, ~"salt"}], ?READY],
-    {Text, {ok, AsText}} = connects(Script, #{password => fun text_password/0}),
-    {Binary, {ok, AsBinary}} = connects(Script, #{password => ~"pencil"}),
+    {Text, {ok, AsText}} = connects(Script, #{password => fun text_password/0, auth => [md5]}),
+    {Binary, {ok, AsBinary}} = connects(Script, #{password => ~"pencil", auth => [md5]}),
     ok = minato_conn:close(AsText),
     ok = minato_conn:close(AsBinary),
     ?assertEqual(digest(Binary), digest(Text)),

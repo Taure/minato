@@ -101,11 +101,17 @@ mechanism list was stripped in transit.
 
 ## Which authentication methods are acceptable
 
-`auth => [scram_sha_256]` accepts nothing else. The default accepts all four
-that PostgreSQL offers, with one rule that is not configurable: **a cleartext
-password is refused on a plain socket**, always. The password opens every future
-connection too, so handing it to whoever is on the wire is worse than failing to
-connect.
+`auth => [scram_sha_256]` accepts nothing else. Under TLS the default accepts
+all four that PostgreSQL offers. On a plain socket two rules apply:
+
+- **A cleartext password is refused**, always. The password opens every future
+  connection too, so handing it to whoever is on the wire is worse than failing
+  to connect.
+- **An MD5 response is refused unless `auth` lists `md5`.** It is the password's
+  digest under a four byte salt, which whoever is on the wire can crack offline,
+  and a server that asks for MD5 is how somebody in its place talks a client
+  that would have used SCRAM down to it. A server that only does MD5, over a
+  socket nobody else can read, is reached with `auth => [md5]`.
 
 The default is permissive because a client cannot know how a server it has not
 met is configured. A deployment does know, and should say so: the server picks

@@ -787,6 +787,17 @@ a_preferred_binding_still_answers_what_the_server_asks_for_test() ->
     minato_backend_server:stop(Server),
     ?assertEqual([<<"pencil", 0>>], [Sent || {password_message, Sent} <- Received]).
 
+an_md5_password_is_answered_under_tls_without_being_listed_test() ->
+    {Server, Result} = tls_connects([[{authentication_md5_password, ~"salt"}], ?READY], #{
+        password => ~"pencil"
+    }),
+    ?assertMatch({ok, _Conn}, Result),
+    {ok, Conn} = Result,
+    ok = minato_conn:close(Conn),
+    Received = minato_backend_server:received(Server),
+    minato_backend_server:stop(Server),
+    ?assertMatch([<<"md5", _/binary>>], [Sent || {password_message, Sent} <- Received]).
+
 the_allowed_methods_are_still_checked_under_a_required_binding_test() ->
     {Server, Result} = tls_connects([[{authentication_md5_password, ~"salt"}], ?READY], #{
         password => ~"pencil", auth => [scram_sha_256]
