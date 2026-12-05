@@ -237,6 +237,14 @@ credential that expires while you hold it. Give a named function,
 still works after the module that made it is reloaded, where a closure from a
 module that has been reloaded twice raises `badfun`.
 
+`sys.config` cannot hold a fun, and a password written into it sits in the
+application environment, in the release, and in whatever copied the release.
+Name where the password is instead: `{env, "PGPASSWORD"}` for an environment
+variable, `{file, "/run/secrets/db"}` for a mounted secret. Either is read on
+every connection attempt, so a rotated secret is picked up by the next
+connection, and one that cannot be read fails the connect naming where minato
+looked, never what it found.
+
 ## What reaches a log
 
 **Parameters never do.** Not in a log and not in a telemetry event, unless
@@ -277,7 +285,9 @@ and a pool setting that is not a number or an atom is not repeated in that
 reason. A password given as a string that is not text is refused when the pool
 starts, and a `host` with an `@` or a `/` in it, which is a connection URL
 rather than a host. Pools, listeners and connections hold them the same way.
-The application environment itself still holds what `sys.config` gave it.
+The application environment itself still holds what `sys.config` gave it,
+which is why a password there is better named than written: `{env, Name}` or
+`{file, Path}`.
 
 **A private key never comes back in an error.** `ssl` refuses an option by
 repeating it, so a PEM string put where `key` wants DER would come back in

@@ -226,7 +226,8 @@ How to reach a server and who to be.
 #{host => inet:socket_address() | inet:hostname(),
   port => inet:port_number(),
   user := binary(),
-  password => binary() | string() | fun(() -> binary() | string()),
+  password => binary() | string() | fun(() -> binary() | string())
+            | {env, string()} | {file, file:name_all()},
   database => binary(),
   parameters => #{binary() => binary()},
   ssl => boolean(),
@@ -254,6 +255,16 @@ made it, where a closure from a module reloaded twice raises `badfun`. A
 password given as a string, or returned as one by the fun, is converted to a
 binary, and one that is not valid text raises
 `{minato_conn, #{reason := not_text}}` without the password.
+
+`password` may instead say where the password is: `{env, Name}` for an
+environment variable, `{file, Path}` for a file, such as a mounted secret. That
+is the form for `sys.config`, which cannot hold a fun and would otherwise hold
+the password itself. It is read on every connection attempt, so a secret
+rotated where it lives is picked up by the next connection, and a file's one
+trailing newline, `\n` or `\r\n`, is not part of it. One that cannot be read
+raises `{minato_conn, #{reason := {password_unavailable, Where}}}`, with
+`Where` as `{env, Name}` or `{file, Path, Reason}`, naming where it looked and
+never what it found; a pool or listener retries it as a failed connect.
 
 `user`, `database` and everything in `parameters` go into the `StartupMessage`
 as null terminated strings, so none of them may hold a null byte: `connect/1`
@@ -329,7 +340,12 @@ connection waits for the server to close first, to at most a second; see
     host => inet:socket_address() | inet:hostname(),
     port => inet:port_number(),
     user := binary(),
-    password => binary() | string() | fun(() -> binary() | string()),
+    password =>
+        binary()
+        | string()
+        | fun(() -> binary() | string())
+        | {env, string()}
+        | {file, file:name_all()},
     database => binary(),
     parameters => #{binary() => binary()},
     ssl => boolean(),
@@ -486,7 +502,9 @@ asked for are a session the caller believes it has.
 `{local, Path}`, and not a binary; `channel_binding` is `prefer`, `require` or
 `disable`; `ssl` is a boolean;
 `auth` is a list of at least one of `scram_sha_256`, `md5`, `cleartext` and
-`none`; `password` is a binary, a string or a fun that answers one;
+`none`; `password` is a binary, a string, a fun that answers one,
+`{env, Name}` with `Name` a string, or `{file, Path}` with `Path` a string or a
+binary;
 `ssl_options` is a list of options, in which `verify` is `verify_peer` or
 `verify_none`, the handshake is not paused with `{handshake, hello}`, and no
 session is kept for another connection or resumed from one: `reuse_sessions`
@@ -557,7 +575,13 @@ valid(ssl_options, Options, Opts) ->
     maps:get(ssl, Opts, false) =:= true andalso tls_shaped(minato_secret:revealed(Options));
 valid(password, Sealed, _Opts) ->
     Password = minato_secret:inner(Sealed),
-    is_binary(Password) orelse is_function(Password, 0) orelse minato_secret:text(Password);
+    case minato_secret:reference(Password) of
+        not_a_reference ->
+            is_binary(Password) orelse is_function(Password, 0) orelse
+                minato_secret:text(Password);
+        Readable ->
+            Readable
+    end;
 valid(Time, Timeout, _Opts) when
     Time =:= connect_timeout; Time =:= timeout; Time =:= cancel_timeout
 ->

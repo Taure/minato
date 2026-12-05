@@ -173,6 +173,80 @@ the_password_is_revealed_as_a_binary_test_() ->
 probe_text() ->
     binary_to_list(?PROBE).
 
+a_password_is_read_from_where_it_is_named_test_() ->
+    Path = scratch("minato_secret_tests"),
+    {setup,
+        fun() ->
+            ok = filelib:ensure_dir(Path),
+            true = os:putenv("MINATO_SECRET_TESTS_PASSWORD", binary_to_list(?PROBE)),
+            true = os:unsetenv("MINATO_SECRET_TESTS_UNSET")
+        end,
+        fun(_Set) ->
+            true = os:unsetenv("MINATO_SECRET_TESTS_PASSWORD"),
+            [file:delete(Path ++ Suffix) || Suffix <- ["-lf", "-crlf", "-bare", "-two"]]
+        end,
+        fun(_Set) ->
+            Written = fun(Suffix, Contents) ->
+                ok = file:write_file(Path ++ Suffix, Contents),
+                Path ++ Suffix
+            end,
+            [
+                ?_assertEqual(
+                    ?PROBE, minato_secret:password({env, "MINATO_SECRET_TESTS_PASSWORD"})
+                ),
+                ?_assertEqual(
+                    ?PROBE, minato_secret:password(sealed({env, "MINATO_SECRET_TESTS_PASSWORD"}))
+                ),
+                ?_assertEqual(
+                    ?PROBE, minato_secret:password({file, Written("-lf", <<?PROBE/binary, "\n">>)})
+                ),
+                ?_assertEqual(
+                    ?PROBE,
+                    minato_secret:password({file, Written("-crlf", <<?PROBE/binary, "\r\n">>)})
+                ),
+                ?_assertEqual(?PROBE, minato_secret:password({file, Written("-bare", ?PROBE)})),
+                ?_assertEqual(
+                    <<?PROBE/binary, "\n">>,
+                    minato_secret:password(
+                        {file, list_to_binary(Written("-two", <<?PROBE/binary, "\n\n">>))}
+                    )
+                ),
+                ?_assertError(
+                    {minato_conn, #{
+                        reason := {password_unavailable, {env, "MINATO_SECRET_TESTS_UNSET"}},
+                        data := undefined
+                    }},
+                    minato_secret:password({env, "MINATO_SECRET_TESTS_UNSET"})
+                ),
+                ?_assertError(
+                    {minato_conn, #{
+                        reason := {password_unavailable, {file, "/nonexistent/x", enoent}}
+                    }},
+                    minato_secret:password({file, "/nonexistent/x"})
+                )
+            ]
+        end}.
+
+scratch(Name) ->
+    filename:join(filename:basedir(user_cache, "minato"), Name).
+
+sealed(Password) ->
+    maps:get(password, minato_secret:connection(#{user => ~"u", password => Password})).
+
+a_reference_is_told_apart_from_a_password_test_() ->
+    [
+        ?_assertEqual(true, minato_secret:reference({env, "PGPASSWORD"})),
+        ?_assertEqual(false, minato_secret:reference({env, ""})),
+        ?_assertEqual(false, minato_secret:reference({env, ~"PGPASSWORD"})),
+        ?_assertEqual(true, minato_secret:reference({file, "/run/secrets/db"})),
+        ?_assertEqual(true, minato_secret:reference({file, ~"/run/secrets/db"})),
+        ?_assertEqual(false, minato_secret:reference({file, ""})),
+        ?_assertEqual(false, minato_secret:reference({file, ~""})),
+        ?_assertEqual(false, minato_secret:reference({file, 42})),
+        ?_assertEqual(not_a_reference, minato_secret:reference(?PROBE)),
+        ?_assertEqual(not_a_reference, minato_secret:reference({vault, "db"}))
+    ].
+
 a_password_given_as_a_fun_is_kept_as_given_test() ->
     Given = fun probe_password/0,
     Connection = #{user => ~"u", password => Given},

@@ -12,7 +12,9 @@
 %% called, while its environment can still be read. A fun from anywhere else is
 %% the caller's own and is called.
 
--export([seal_options/1, opened/1, connection/1, revealed/1, inner/1, password/1, text/1]).
+-export([
+    seal_options/1, opened/1, connection/1, revealed/1, inner/1, password/1, reference/1, text/1
+]).
 
 %% Beside `connection` only the pool's own settings, as numbers or atoms, stay
 %% readable in a child spec, which is where somebody looks to see why a pool did
@@ -88,14 +90,65 @@ ours(_Value) ->
 
 %% The password as authentication needs it. A fun of the caller's may answer
 %% with a string, which is converted here as a sealed one is, and anything that
-%% is not text raises without the value.
+%% is not text raises without the value. `{env, Name}` and `{file, Path}` are
+%% read now, on every attempt, so a secret rotated where it lives is the one
+%% the next connection uses; one that cannot be read raises naming where it was
+%% looked for, which is not the secret.
 -spec password(dynamic()) -> binary().
 password(Sealed) ->
     case revealed(Sealed) of
         Password when is_binary(Password) -> Password;
         Password when is_list(Password) -> converted(Password);
+        {env, Name} -> from_env(Name);
+        {file, Path} -> from_file(Path);
         _NotText -> not_text()
     end.
+
+-spec from_env(string()) -> binary().
+from_env(Name) ->
+    case os:getenv(Name) of
+        false -> unavailable({env, Name});
+        Password -> converted(Password)
+    end.
+
+%% A file written by `echo` or an editor ends in a newline the password does
+%% not have.
+-spec from_file(file:name_all()) -> binary().
+from_file(Path) ->
+    case file:read_file(Path) of
+        {ok, Read} -> unterminated(Read);
+        {error, Reason} -> unavailable({file, Path, Reason})
+    end.
+
+-spec unterminated(binary()) -> binary().
+unterminated(Read) ->
+    case binary:longest_common_suffix([Read, ~"\r\n"]) of
+        2 -> binary:part(Read, 0, byte_size(Read) - 2);
+        _Other -> unlined(Read)
+    end.
+
+-spec unlined(binary()) -> binary().
+unlined(Read) ->
+    case binary:longest_common_suffix([Read, ~"\n"]) of
+        1 -> binary:part(Read, 0, byte_size(Read) - 1);
+        0 -> Read
+    end.
+
+-spec unavailable(term()) -> no_return().
+unavailable(Where) ->
+    error(
+        {minato_conn, #{
+            message => password, reason => {password_unavailable, Where}, data => undefined
+        }}
+    ).
+
+%% Whether a password is where `{env, Name}` or `{file, Path}` says to look,
+%% in a shape it can be looked for in.
+-spec reference(dynamic()) -> boolean() | not_a_reference.
+reference({env, Name}) -> Name =/= [] andalso text(Name);
+reference({file, Path}) when is_binary(Path) -> Path =/= ~"";
+reference({file, Path}) -> Path =/= [] andalso text(Path);
+reference(_Password) -> not_a_reference.
 
 %% A password of any kind is sealed, and `ssl_options` of any kind, a fun of the
 %% caller's apart, and so is a key minato does not know or a value a key does

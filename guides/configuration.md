@@ -10,7 +10,7 @@ directly.
 | option | default | |
 | --- | --- | --- |
 | `user` | required | the role to authenticate as |
-| `password` | none | a binary or a string, or a fun of no arguments returning one, called once per attempt and never stored; prefer a named `fun my_app:db_password/0` |
+| `password` | none | a binary or a string, a fun of no arguments returning one, or where it is, `{env, Name}` or `{file, Path}`; a fun or a reference is read once per attempt and never stored; prefer a named `fun my_app:db_password/0`, and a reference in `sys.config` |
 | `database` | the user | as PostgreSQL itself defaults |
 | `host` | `"localhost"` | a name as a string or an atom, an address as a tuple, or `{local, Path}` for a Unix socket; a binary is refused |
 | `port` | `5432` | |
@@ -336,15 +336,21 @@ transaction held open. A result that used to arrive and now takes longer than
 
 ```erlang
 {minato, [
-    {pools, #{main => #{size => 10, connection => #{user => ~"minato"}}}},
-    {listeners, #{events => #{connection => #{user => ~"minato"}}}},
+    {pools, #{main => #{size => 10, connection => #{
+        user => ~"minato", password => {env, "MINATO_PASSWORD"}
+    }}}},
+    {listeners, #{events => #{connection => #{
+        user => ~"minato", password => {file, "/run/secrets/minato"}
+    }}}},
     {log_statements, false},
     {log_values, false}
 ]}.
 ```
 
 `pools` and `listeners` are started by minato's supervisor, so they come up with
-the application rather than after it. `minato_overdue` and `minato_sup` are
+the application rather than after it. A password here is named by where it is,
+an environment variable or a file, because `sys.config` cannot hold a fun and a
+password written into it travels with the release. `minato_overdue` and `minato_sup` are
 minato's own processes and not names for either: declared, the application does
 not start, and `minato:start_pool/2` answers `{error, {reserved_name, Name}}`.
 `log_statements` puts the SQL in events
