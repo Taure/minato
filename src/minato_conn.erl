@@ -227,7 +227,7 @@ How to reach a server and who to be.
   port => inet:port_number(),
   user := binary(),
   password => binary() | string() | fun(() -> binary() | string())
-            | {env, string()} | {file, file:name_all()},
+            | {env, string()} | {file, file:filename_all()},
   database => binary(),
   parameters => #{binary() => binary()},
   ssl => boolean(),
@@ -261,10 +261,11 @@ environment variable, `{file, Path}` for a file, such as a mounted secret. That
 is the form for `sys.config`, which cannot hold a fun and would otherwise hold
 the password itself. It is read on every connection attempt, so a secret
 rotated where it lives is picked up by the next connection, and a file's one
-trailing newline, `\n` or `\r\n`, is not part of it. One that cannot be read
-raises `{minato_conn, #{reason := {password_unavailable, Where}}}`, with
-`Where` as `{env, Name}` or `{file, Path, Reason}`, naming where it looked and
-never what it found; a pool or listener retries it as a failed connect.
+trailing newline, `\n` or `\r\n`, is not part of it. One that cannot be read,
+or is empty, raises `{minato_conn, #{reason := {password_unavailable, Where}}}`,
+with `Where` as `{env, Name}` or `{file, Path, Reason}`, naming where it looked
+and never what it found; a pool or listener retries it as a failed connect. A
+variable name is a string without `=`, and a path has no null in it.
 
 `user`, `database` and everything in `parameters` go into the `StartupMessage`
 as null terminated strings, so none of them may hold a null byte: `connect/1`
@@ -345,7 +346,7 @@ connection waits for the server to close first, to at most a second; see
         | string()
         | fun(() -> binary() | string())
         | {env, string()}
-        | {file, file:name_all()},
+        | {file, file:filename_all()},
     database => binary(),
     parameters => #{binary() => binary()},
     ssl => boolean(),

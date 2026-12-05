@@ -350,9 +350,10 @@ transaction held open. A result that used to arrive and now takes longer than
 `pools` and `listeners` are started by minato's supervisor, so they come up with
 the application rather than after it. A password here is named by where it is,
 an environment variable or a file, because `sys.config` cannot hold a fun and a
-password written into it travels with the release. `minato_overdue` and `minato_sup` are
-minato's own processes and not names for either: declared, the application does
-not start, and `minato:start_pool/2` answers `{error, {reserved_name, Name}}`.
+password written into it travels with the release. `minato_overdue` and
+`minato_sup` are minato's own processes and not names for either: declared, the
+application does not start, and `minato:start_pool/2` answers
+`{error, {reserved_name, Name}}`.
 `log_statements` puts the SQL in events
 and logs; it is read per call, so it can be turned on while something is
 happening and off again afterwards. `log_values` leaves the values a failure

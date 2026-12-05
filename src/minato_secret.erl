@@ -92,8 +92,8 @@ ours(_Value) ->
 %% with a string, which is converted here as a sealed one is, and anything that
 %% is not text raises without the value. `{env, Name}` and `{file, Path}` are
 %% read now, on every attempt, so a secret rotated where it lives is the one
-%% the next connection uses; one that cannot be read raises naming where it was
-%% looked for, which is not the secret.
+%% the next connection uses; one that cannot be read, or is empty, raises
+%% naming where it was looked for, which is not the secret.
 -spec password(dynamic()) -> binary().
 password(Sealed) ->
     case revealed(Sealed) of
@@ -108,17 +108,22 @@ password(Sealed) ->
 from_env(Name) ->
     case os:getenv(Name) of
         false -> unavailable({env, Name});
+        "" -> unavailable({env, Name});
         Password -> converted(Password)
     end.
 
 %% A file written by `echo` or an editor ends in a newline the password does
-%% not have.
--spec from_file(file:name_all()) -> binary().
+%% not have. An empty one is a secret mounted before it was filled.
+-spec from_file(file:filename_all()) -> binary().
 from_file(Path) ->
     case file:read_file(Path) of
-        {ok, Read} -> unterminated(Read);
+        {ok, Read} -> filled(Path, unterminated(Read));
         {error, Reason} -> unavailable({file, Path, Reason})
     end.
+
+-spec filled(file:filename_all(), binary()) -> binary().
+filled(Path, ~"") -> unavailable({file, Path, empty});
+filled(_Path, Password) -> Password.
 
 -spec unterminated(binary()) -> binary().
 unterminated(Read) ->
@@ -145,10 +150,20 @@ unavailable(Where) ->
 %% Whether a password is where `{env, Name}` or `{file, Path}` says to look,
 %% in a shape it can be looked for in.
 -spec reference(dynamic()) -> boolean() | not_a_reference.
-reference({env, Name}) -> Name =/= [] andalso text(Name);
-reference({file, Path}) when is_binary(Path) -> Path =/= ~"";
-reference({file, Path}) -> Path =/= [] andalso text(Path);
-reference(_Password) -> not_a_reference.
+%% `os:getenv/1` raises on a name with `=` or a null in it, and on one that is
+%% not a flat string, so those are refused here rather than at every attempt.
+reference({env, [_ | _] = Name}) ->
+    io_lib:printable_unicode_list(Name) andalso not lists:member($=, Name);
+reference({env, _Name}) ->
+    false;
+reference({file, Path}) when is_binary(Path) ->
+    Path =/= ~"" andalso binary:match(Path, <<0>>) =:= nomatch;
+reference({file, [_ | _] = Path}) ->
+    io_lib:printable_unicode_list(Path);
+reference({file, _Path}) ->
+    false;
+reference(_Password) ->
+    not_a_reference.
 
 %% A password of any kind is sealed, and `ssl_options` of any kind, a fun of the
 %% caller's apart, and so is a key minato does not know or a value a key does

@@ -183,7 +183,8 @@ a_password_is_read_from_where_it_is_named_test_() ->
         end,
         fun(_Set) ->
             true = os:unsetenv("MINATO_SECRET_TESTS_PASSWORD"),
-            [file:delete(Path ++ Suffix) || Suffix <- ["-lf", "-crlf", "-bare", "-two"]]
+            true = os:unsetenv("MINATO_SECRET_TESTS_EMPTY"),
+            [file:delete(Path ++ Suffix) || Suffix <- ["-lf", "-crlf", "-bare", "-two", "-empty"]]
         end,
         fun(_Set) ->
             Written = fun(Suffix, Contents) ->
@@ -212,6 +213,19 @@ a_password_is_read_from_where_it_is_named_test_() ->
                     )
                 ),
                 ?_assertError(
+                    {minato_conn, #{reason := {password_unavailable, {file, _Empty, empty}}}},
+                    minato_secret:password({file, Written("-empty", ~"\n")})
+                ),
+                ?_test(begin
+                    true = os:putenv("MINATO_SECRET_TESTS_EMPTY", ""),
+                    ?assertError(
+                        {minato_conn, #{
+                            reason := {password_unavailable, {env, "MINATO_SECRET_TESTS_EMPTY"}}
+                        }},
+                        minato_secret:password({env, "MINATO_SECRET_TESTS_EMPTY"})
+                    )
+                end),
+                ?_assertError(
                     {minato_conn, #{
                         reason := {password_unavailable, {env, "MINATO_SECRET_TESTS_UNSET"}},
                         data := undefined
@@ -238,6 +252,11 @@ a_reference_is_told_apart_from_a_password_test_() ->
         ?_assertEqual(true, minato_secret:reference({env, "PGPASSWORD"})),
         ?_assertEqual(false, minato_secret:reference({env, ""})),
         ?_assertEqual(false, minato_secret:reference({env, ~"PGPASSWORD"})),
+        ?_assertEqual(false, minato_secret:reference({env, "PG=PASSWORD"})),
+        ?_assertEqual(false, minato_secret:reference({env, "PG\0PASSWORD"})),
+        ?_assertEqual(false, minato_secret:reference({env, ["PG", ~"PASSWORD"]})),
+        ?_assertEqual(false, minato_secret:reference({file, ~"/run/\0db"})),
+        ?_assertEqual(false, minato_secret:reference({file, minato})),
         ?_assertEqual(true, minato_secret:reference({file, "/run/secrets/db"})),
         ?_assertEqual(true, minato_secret:reference({file, ~"/run/secrets/db"})),
         ?_assertEqual(false, minato_secret:reference({file, ""})),
