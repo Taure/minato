@@ -101,8 +101,13 @@ mechanism list was stripped in transit.
 
 ## Which authentication methods are acceptable
 
-`auth => [scram_sha_256]` accepts nothing else. Under TLS the default accepts
-all four that PostgreSQL offers. On a plain socket two rules apply:
+`auth => [scram_sha_256]` accepts nothing else. Under TLS that checks the
+server's certificate the default accepts all four that PostgreSQL offers. Under
+TLS with `verify_none` or a `verify_fun`, which minato cannot tell from no
+check at all, whoever is in the middle completes the handshake and asks for
+what it likes, so the default is `scram_sha_256` and `none`, and MD5 or the
+password itself is given only when `auth` lists it. On a plain socket two rules
+apply:
 
 - **A cleartext password is refused**, always. The password opens every future
   connection too, so handing it to whoever is on the wire is worse than failing

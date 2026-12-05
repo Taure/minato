@@ -18,7 +18,7 @@ directly.
 | `ssl` | `false` | |
 | `ssl_options` | verify against the OS trust store | each option replaces one default |
 | `channel_binding` | `prefer` under TLS, `disable` without | `require` accepts `SCRAM-SHA-256-PLUS` and refuses every other method, including a server that asks for no password |
-| `auth` | every method under `ssl => true`, all but `md5` without it | the methods a server may ask for, as libpq's `require_auth`; `[scram_sha_256]` to accept nothing else |
+| `auth` | every method under `ssl => true` with the server checked; `scram_sha_256` and `none` under `verify_none` or a `verify_fun`; all but `md5` without TLS | the methods a server may ask for, as libpq's `require_auth`; `[scram_sha_256]` to accept nothing else |
 | `connect_timeout` | `5000` | covers the TCP connect, the answer to the TLS request and the TLS handshake together; `infinity` to wait |
 | `timeout` | `15000` | the per read timeout, the default statement deadline, and how long the opening exchange may take from the startup message to `ReadyForQuery`; `infinity` to wait, which also takes away the only bound on how long one call goes on reading: rows that keep arriving are read for as long as they come |
 | `cancel_timeout` | `5000` | how long a cancelled statement has to acknowledge; on Windows also how long closing a TLS connection waits for the server to close first, never more than a second; `infinity` takes away the same bound as `timeout => infinity` does |

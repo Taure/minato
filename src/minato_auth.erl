@@ -41,7 +41,9 @@ Changing method part way through is refused for the same reason. A server that
 opened with `AuthenticationSASL` and then asks for a cleartext password, or for
 MD5, is asking the client to hand over something weaker than the exchange it
 already began, which is what a man in the middle who cannot finish SCRAM would
-do next.
+do next. Asking for either after SCRAM has finished is refused as well: a
+server that has proved it knows the password has no use for it, and one that
+proved it with a stolen verifier would get the password itself.
 
 That guard is not a policy. A server that asks for cleartext in its very first
 message is answered, because that is what supporting cleartext means. Which
@@ -227,6 +229,8 @@ step(Message, #state{user = User}) ->
 -spec cleartext(sasl(), state()) -> step().
 cleartext({pending, _Client}, #state{user = User}) ->
     bad(authentication_cleartext_password, method_changed_mid_exchange, User);
+cleartext(verified, #state{user = User}) ->
+    bad(authentication_cleartext_password, method_changed_after_exchange, User);
 cleartext(_Sasl, #state{binding = require, user = User}) ->
     bad(authentication_cleartext_password, channel_binding_required, User);
 cleartext(_Sasl, State) ->
@@ -235,6 +239,8 @@ cleartext(_Sasl, State) ->
 -spec md5(sasl(), binary(), state()) -> step().
 md5({pending, _Client}, _Salt, #state{user = User}) ->
     bad(authentication_md5_password, method_changed_mid_exchange, User);
+md5(verified, _Salt, #state{user = User}) ->
+    bad(authentication_md5_password, method_changed_after_exchange, User);
 md5(_Sasl, _Salt, #state{binding = require, user = User}) ->
     bad(authentication_md5_password, channel_binding_required, User);
 md5(_Sasl, Salt, #state{user = User} = State) ->

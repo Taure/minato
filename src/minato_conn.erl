@@ -284,7 +284,9 @@ so is any server on a connection without TLS, where there is nothing to bind
 to. Those are the semantics of `channel_binding=require` in libpq.
 
 `auth` is the list of methods the server may ask for. It defaults to all four
-under `ssl => true`, and to all but `md5` without it, a Unix socket included.
+under `ssl => true` with the server's certificate checked, to `scram_sha_256`
+and `none` under TLS with `verify_none` or a `verify_fun`, and to all but `md5`
+without TLS, a Unix socket included.
 It is what `require_auth` is in libpq, with `scram_sha_256` for
 `scram-sha-256`, `md5` for `md5`, `cleartext` for `password` and `none` for
 `none`. A method outside the list is refused with
@@ -1966,7 +1968,7 @@ permitted(Message, #conn{transport = Transport, binding = Hash, opts = Opts}, As
             {error, cleartext_password_refused};
         Method ->
             Binding = maps:get(channel_binding, Opts, prefer(Transport)),
-            Methods = maps:get(auth, Opts, default_methods(Transport)),
+            Methods = maps:get(auth, Opts, default_methods(Transport, Opts)),
             bindable(Method, binds(Message, Hash), Binding, Methods)
     end.
 
@@ -2009,10 +2011,24 @@ all_methods() ->
 %% An MD5 response is the password's digest salted with four bytes the server
 %% chose, cheap to crack once seen, and a server that asks for one is how a
 %% client that would have used SCRAM is talked down. On a plain socket it is
-%% given only to a caller who listed it.
--spec default_methods(transport()) -> [method()].
-default_methods(ssl) -> all_methods();
-default_methods(_Plain) -> [scram_sha_256, cleartext, none].
+%% given only to a caller who listed it. Under TLS that does not check the
+%% server, whoever is in the middle completes the handshake and asks, so
+%% neither MD5 nor the password itself is given unless listed.
+-spec default_methods(transport(), opts()) -> [method()].
+default_methods(ssl, Opts) ->
+    case checked(minato_secret:revealed(maps:get(ssl_options, Opts, []))) of
+        true -> all_methods();
+        false -> [scram_sha_256, none]
+    end;
+default_methods(_Plain, _Opts) ->
+    [scram_sha_256, cleartext, none].
+
+%% A `verify_fun` may check more than `verify_peer` does or nothing at all, and
+%% minato cannot tell which.
+-spec checked([ssl:tls_client_option()]) -> boolean().
+checked(Options) ->
+    proplists:get_value(verify, Options, verify_peer) =:= verify_peer andalso
+        not proplists:is_defined(verify_fun, Options).
 
 %%----------------------------------------------------------------------
 %% Cancelling
