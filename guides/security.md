@@ -252,7 +252,8 @@ same way, keeping also the fields that point into the statement or the server,
 `position`, `internal_position`, `file` and `line`, with `message` there as
 `<<"redacted">>`: a caller who logs the error, or crashes on a `badmatch` with
 it, would otherwise print the row. Match on `code` and `constraint`, which is
-what they are for. A parameter that would not encode is raised with `redacted`
+what they are for. An error of your own, from `RAISE EXCEPTION` in a function,
+is told apart by giving it `USING ERRCODE` or `CONSTRAINT`, not by its text. A parameter that would not encode is raised with `redacted`
 where the value was, because an uncaught raise is printed by whatever
 supervises the caller. `{minato, [{log_values, true}]}` turns all of it off, for
 a development node or an incident, and is read per call.
