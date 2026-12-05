@@ -787,6 +787,51 @@ a_preferred_binding_still_answers_what_the_server_asks_for_test() ->
     minato_backend_server:stop(Server),
     ?assertEqual([<<"pencil", 0>>], [Sent || {password_message, Sent} <- Received]).
 
+an_md5_password_is_answered_under_tls_without_being_listed_test() ->
+    {Server, Result} = tls_connects([[{authentication_md5_password, ~"salt"}], ?READY], #{
+        password => ~"pencil"
+    }),
+    {ok, Conn} = Result,
+    ok = minato_conn:close(Conn),
+    Received = minato_backend_server:received(Server),
+    minato_backend_server:stop(Server),
+    ?assertMatch([<<"md5", _/binary>>], [Sent || {password_message, Sent} <- Received]).
+
+%% Under TLS that does not check the server, whoever is in the middle completes
+%% the handshake and asks for what it likes.
+an_unchecked_server_is_given_neither_md5_nor_the_password_test_() ->
+    [
+        {Label, fun() ->
+            {Server, Result} = tls_connects([Asks, ?READY], #{
+                password => ~"pencil", ssl_options => Unchecked
+            }),
+            Received = minato_backend_server:received(Server),
+            minato_backend_server:stop(Server),
+            ?assertEqual({error, {auth_method_refused, Method}}, Result),
+            ?assertEqual([], [Sent || {password_message, Sent} <- Received])
+        end}
+     || {Label, Method, Asks} <- [
+            {"md5", md5, [{authentication_md5_password, ~"salt"}]},
+            {"cleartext", cleartext, [authentication_cleartext_password]}
+        ],
+        Unchecked <- [
+            [{verify, verify_none}], [{verify, verify_peer}, {verify_fun, {fun accepted/3, []}}]
+        ]
+    ].
+
+accepted(_Certificate, _Event, State) ->
+    {valid, State}.
+
+an_unchecked_server_is_answered_what_auth_lists_test() ->
+    {Server, Result} = tls_connects([[{authentication_md5_password, ~"salt"}], ?READY], #{
+        password => ~"pencil", ssl_options => [{verify, verify_none}], auth => [md5]
+    }),
+    {ok, Conn} = Result,
+    ok = minato_conn:close(Conn),
+    Received = minato_backend_server:received(Server),
+    minato_backend_server:stop(Server),
+    ?assertMatch([<<"md5", _/binary>>], [Sent || {password_message, Sent} <- Received]).
+
 the_allowed_methods_are_still_checked_under_a_required_binding_test() ->
     {Server, Result} = tls_connects([[{authentication_md5_password, ~"salt"}], ?READY], #{
         password => ~"pencil", auth => [scram_sha_256]

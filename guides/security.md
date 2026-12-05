@@ -11,9 +11,9 @@ those you have to ask for.
   channel_binding => require}
 ```
 
-The defaults connect to any PostgreSQL there is, and leave three things open to
-somebody on the path: without `ssl => true` nothing is encrypted and an MD5 or
-SCRAM exchange can be relayed; with it and the default `auth`, whoever holds a
+The defaults connect to any PostgreSQL there is, MD5 without TLS apart, and
+leave three things open to somebody on the path: without `ssl => true` nothing
+is encrypted and a SCRAM exchange can be relayed; with it and the default `auth`, whoever holds a
 certificate the client accepts can ask for the password itself; and
 `channel_binding => prefer` binds only when the server offers to. The three
 options above close all of it, and the sections below say why each is needed.
@@ -101,16 +101,29 @@ mechanism list was stripped in transit.
 
 ## Which authentication methods are acceptable
 
-`auth => [scram_sha_256]` accepts nothing else. The default accepts all four
-that PostgreSQL offers, with one rule that is not configurable: **a cleartext
-password is refused on a plain socket**, always. The password opens every future
-connection too, so handing it to whoever is on the wire is worse than failing to
-connect.
+`auth => [scram_sha_256]` accepts nothing else. Under TLS that checks the
+server's certificate the default accepts all four that PostgreSQL offers. Under
+TLS with `verify_none` or a `verify_fun`, which minato cannot tell from no
+check at all, whoever is in the middle completes the handshake and asks for
+what it likes, so the default is `scram_sha_256` and `none`, and MD5 or the
+password itself is given only when `auth` lists it. On a plain socket two rules
+apply:
+
+- **A cleartext password is refused**, always. The password opens every future
+  connection too, so handing it to whoever is on the wire is worse than failing
+  to connect.
+- **An MD5 response is refused unless `auth` lists `md5`.** It is the password's
+  digest under a four byte salt, which whoever is on the wire can crack offline,
+  and a server that asks for MD5 is how somebody in its place talks a client
+  that would have used SCRAM down to it. A Unix socket counts as plain too,
+  which is the same rule cleartext follows. A server that only does MD5, over a
+  socket nobody else can read, a `local ... md5` line in `pg_hba.conf` among
+  them, is reached with `auth => [md5]`.
 
 The default is permissive because a client cannot know how a server it has not
 met is configured. A deployment does know, and should say so: the server picks
 the method, so a client that accepts all of them will hand an MD5 response, or
-over TLS the password itself, to anything that asks. `auth` is what libpq calls
+the password itself, to anything that asks over TLS. `auth` is what libpq calls
 `require_auth`:
 
 | `auth` | `require_auth` | the server asked for |
@@ -260,11 +273,16 @@ the values themselves: the email address, the token, the amount.
 refused: `detail` holds the row that broke a constraint and `message` the input
 that would not parse. In a query event the error keeps the fields that name
 things, `code`, `constraint`, `table` and the like, and loses those two and the
-rest. A parameter that would not encode is raised with `redacted` where the
-value was, because an uncaught raise is printed by whatever supervises the
-caller. `{minato, [{log_values, true}]}` turns both off, for a development node
-or an incident, and is read per call. The `{error, {pgsql_error, Fields}}` a
-caller is returned is always whole.
+rest. The `{error, {pgsql_error, Fields}}` a caller is returned is narrowed the
+same way, keeping also the fields that point into the statement or the server,
+`position`, `internal_position`, `file` and `line`, with `message` there as
+`<<"redacted">>`: a caller who logs the error, or crashes on a `badmatch` with
+it, would otherwise print the row. Match on `code` and `constraint`, which is
+what they are for. An error of your own, from `RAISE EXCEPTION` in a function,
+is told apart by giving it `USING ERRCODE` or `CONSTRAINT`, not by its text. A parameter that would not encode is raised with `redacted`
+where the value was, because an uncaught raise is printed by whatever
+supervises the caller. `{minato, [{log_values, true}]}` turns all of it off, for
+a development node or an incident, and is read per call.
 
 **Statements only if you ask.** `{minato, [{log_statements, true}]}` puts the SQL
 in query events. It is off by default because a statement is not a secret but

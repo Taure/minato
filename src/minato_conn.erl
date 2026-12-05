@@ -92,6 +92,13 @@ The password is the credential for every future connection too, so handing it to
 whoever is on the wire is worse than failing to connect. `auth => [Method]`
 narrows what is acceptable further, down to SCRAM alone.
 
+An MD5 response is not the password, but it is the password's digest under a
+four byte salt, which whoever is on the wire can crack offline, and a server
+that asks for MD5 is how a client that would have used SCRAM is talked down to
+it. Without TLS minato refuses MD5 with `{error, {auth_method_refused, md5}}`
+unless `auth` lists `md5`, which is how a caller who knows the server only does
+MD5, over a socket nobody else can read, says so.
+
 ## Cancelling
 
 `cancel/1` opens a second connection and sends `CancelRequest` with the
@@ -291,8 +298,11 @@ nothing, or that offers SCRAM without `-PLUS`, is refused with
 so is any server on a connection without TLS, where there is nothing to bind
 to. Those are the semantics of `channel_binding=require` in libpq.
 
-`auth` is the list of methods the server may ask for, and it defaults to all
-four. It is what `require_auth` is in libpq, with `scram_sha_256` for
+`auth` is the list of methods the server may ask for. It defaults to all four
+under `ssl => true` with the server's certificate checked, to `scram_sha_256`
+and `none` under TLS with `verify_none` or a `verify_fun`, and to all but `md5`
+without TLS, a Unix socket included.
+It is what `require_auth` is in libpq, with `scram_sha_256` for
 `scram-sha-256`, `md5` for `md5`, `cleartext` for `password` and `none` for
 `none`. A method outside the list is refused with
 `{error, {auth_method_refused, Method}}` before it is answered, so
@@ -1082,6 +1092,10 @@ split it into rather than one per row.
 time. It is a message like any other and the layer above decides what to do with
 it, because a connection that quietly swallowed `SET TIME ZONE` taking effect
 would be hiding the one thing the message exists to announce.
+
+An `ErrorResponse` read this way is `{error_response, Fields}` with every field
+the server sent, values and all. `m:minato_query` narrows it before a caller
+sees it; a caller reading the protocol itself is holding the raw message.
 
 A pooled connection read this way goes back with `minato_pool:checkin/2` only
 once its last `ReadyForQuery` has been read, and is otherwise discarded with
@@ -1931,7 +1945,7 @@ reraise(Class, Reason, Stacktrace) ->
 authenticate(Conn, State, Asked) ->
     case awaited(Conn) of
         {ok, {error_response, Fields}, Read} ->
-            closing(Read, {pgsql_error, Fields});
+            closing(Read, minato_telemetry:server_error(Fields));
         {ok, {notice_response, _Fields}, Read} ->
             authenticate(Read, State, Asked);
         {ok, Message, Read} ->
@@ -1966,7 +1980,7 @@ settle(Conn) ->
         {ok, {ready_for_query, _Status}, Read} ->
             {ok, Read#conn{opening = infinity}};
         {ok, {error_response, Fields}, Read} ->
-            closing(Read, {pgsql_error, Fields});
+            closing(Read, minato_telemetry:server_error(Fields));
         {ok, Message, Read} ->
             ok = close(Read),
             bad(Message, unexpected_during_startup, undefined);
@@ -2006,7 +2020,8 @@ permitted(Message, #conn{transport = Transport, binding = Hash, opts = Opts}, As
             {error, cleartext_password_refused};
         Method ->
             Binding = maps:get(channel_binding, Opts, prefer(Transport)),
-            bindable(Method, binds(Message, Hash), Binding, maps:get(auth, Opts, all_methods()))
+            Methods = maps:get(auth, Opts, default_methods(Transport, Opts)),
+            bindable(Method, binds(Message, Hash), Binding, Methods)
     end.
 
 %% Only SCRAM can be bound to the TLS session, and only where the server offers
@@ -2044,6 +2059,28 @@ allowed(Method, Methods) ->
 -spec all_methods() -> [method()].
 all_methods() ->
     [scram_sha_256, md5, cleartext, none].
+
+%% An MD5 response is the password's digest salted with four bytes the server
+%% chose, cheap to crack once seen, and a server that asks for one is how a
+%% client that would have used SCRAM is talked down. On a plain socket it is
+%% given only to a caller who listed it. Under TLS that does not check the
+%% server, whoever is in the middle completes the handshake and asks, so
+%% neither MD5 nor the password itself is given unless listed.
+-spec default_methods(transport(), opts()) -> [method()].
+default_methods(ssl, Opts) ->
+    case checked(minato_secret:revealed(maps:get(ssl_options, Opts, []))) of
+        true -> all_methods();
+        false -> [scram_sha_256, none]
+    end;
+default_methods(_Plain, _Opts) ->
+    [scram_sha_256, cleartext, none].
+
+%% A `verify_fun` may check more than `verify_peer` does or nothing at all, and
+%% minato cannot tell which.
+-spec checked([ssl:tls_client_option()]) -> boolean().
+checked(Options) ->
+    proplists:get_value(verify, Options, verify_peer) =:= verify_peer andalso
+        not proplists:is_defined(verify_fun, Options).
 
 %%----------------------------------------------------------------------
 %% Cancelling

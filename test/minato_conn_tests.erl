@@ -544,6 +544,33 @@ a_notice_during_startup_is_read_past_test() ->
     ok = minato_conn:close(Conn),
     minato_backend_server:stop(Server).
 
+an_md5_password_is_answered_to_a_tls_server_whose_certificate_was_checked_test() ->
+    ?assertMatch({{ok, _Conn}, [<<"md5", _/binary>>]}, md5_over_tls(#{})).
+
+an_md5_password_is_refused_to_a_tls_server_that_was_not_checked_test_() ->
+    [
+        ?_assertEqual(
+            {{error, {auth_method_refused, md5}}, []},
+            md5_over_tls(#{ssl_options => [{verify, verify_none}]})
+        ),
+        ?_assertMatch(
+            {{error, {auth_method_refused, md5}}, []},
+            md5_over_tls(#{
+                ssl_options => [{verify, verify_peer}, {verify_fun, {fun checked_fun/3, []}}]
+            })
+        ),
+        ?_assertMatch(
+            {{ok, _Conn}, [<<"md5", _/binary>>]},
+            md5_over_tls(#{ssl_options => [{verify, verify_none}], auth => [md5]})
+        )
+    ].
+
+a_required_binding_refuses_md5_over_tls_test() ->
+    ?assertEqual(
+        {{error, {channel_binding_required, md5}}, []},
+        md5_over_tls(#{channel_binding => require})
+    ).
+
 a_scrubbed_connection_keeps_no_statement_and_no_cancel_key_test() ->
     {Server, {ok, Opened}} = connects([?READY], #{}),
     Conn = minato_conn:remember(Opened, ~"SELECT 'kept-statement'", statement),
@@ -570,9 +597,17 @@ a_cleartext_password_is_refused_on_a_plain_socket_test() ->
     ?assertMatch([{startup, _Parameters}, terminate], minato_backend_server:received(Server)),
     minato_backend_server:stop(Server).
 
-an_md5_password_is_answered_test() ->
+an_md5_password_is_refused_on_a_plain_socket_test() ->
+    {Server, Result} = connects([[{authentication_md5_password, ~"salt"}]], #{
+        password => ~"pencil"
+    }),
+    ?assertEqual({error, {auth_method_refused, md5}}, Result),
+    ?assertMatch([{startup, _Parameters}, terminate], minato_backend_server:received(Server)),
+    minato_backend_server:stop(Server).
+
+an_md5_password_is_answered_on_a_plain_socket_when_auth_lists_it_test() ->
     Script = [[{authentication_md5_password, ~"salt"}], ?READY],
-    {Server, {ok, Conn}} = connects(Script, #{password => ~"pencil"}),
+    {Server, {ok, Conn}} = connects(Script, #{password => ~"pencil", auth => [md5]}),
     ok = minato_conn:close(Conn),
     ?assertMatch(
         [{startup, _Parameters}, {password_message, _Digest} | _],
@@ -582,8 +617,8 @@ an_md5_password_is_answered_test() ->
 
 a_password_given_as_a_string_is_answered_as_its_binary_test() ->
     Script = [[{authentication_md5_password, ~"salt"}], ?READY],
-    {Text, {ok, AsText}} = connects(Script, #{password => "pencil"}),
-    {Binary, {ok, AsBinary}} = connects(Script, #{password => ~"pencil"}),
+    {Text, {ok, AsText}} = connects(Script, #{password => "pencil", auth => [md5]}),
+    {Binary, {ok, AsBinary}} = connects(Script, #{password => ~"pencil", auth => [md5]}),
     ok = minato_conn:close(AsText),
     ok = minato_conn:close(AsBinary),
     ?assertEqual(digest(Binary), digest(Text)),
@@ -635,8 +670,8 @@ digested(Password) ->
 
 a_password_fun_answering_a_string_is_answered_as_its_binary_test() ->
     Script = [[{authentication_md5_password, ~"salt"}], ?READY],
-    {Text, {ok, AsText}} = connects(Script, #{password => fun text_password/0}),
-    {Binary, {ok, AsBinary}} = connects(Script, #{password => ~"pencil"}),
+    {Text, {ok, AsText}} = connects(Script, #{password => fun text_password/0, auth => [md5]}),
+    {Binary, {ok, AsBinary}} = connects(Script, #{password => ~"pencil", auth => [md5]}),
     ok = minato_conn:close(AsText),
     ok = minato_conn:close(AsBinary),
     ?assertEqual(digest(Binary), digest(Text)),
@@ -758,9 +793,23 @@ a_server_that_declines_tls_is_refused_test() ->
     minato_backend_server:stop(Server).
 
 an_error_response_during_startup_is_returned_test() ->
-    Refusal = #{code => ~"28P01", message => ~"password authentication failed"},
+    Refusal = #{
+        code => ~"28P01",
+        message => <<"password authentication failed for user \"tenant_acme\"">>,
+        detail => ~"tenant_acme"
+    },
     {Server, Result} = connects([[{error_response, Refusal}]], #{password => ~"wrong"}),
-    ?assertMatch({error, {pgsql_error, #{code := ~"28P01"}}}, Result),
+    ?assertEqual({error, {pgsql_error, #{code => ~"28P01", message => ~"redacted"}}}, Result),
+    minato_backend_server:stop(Server).
+
+an_error_response_after_authentication_is_returned_without_what_it_quotes_test() ->
+    Refusal = #{
+        code => ~"3D000",
+        message => <<"database \"tenant_acme\" does not exist">>,
+        detail => ~"tenant_acme"
+    },
+    {Server, Result} = connects([[authentication_ok, {error_response, Refusal}]], #{}),
+    ?assertEqual({error, {pgsql_error, #{code => ~"3D000", message => ~"redacted"}}}, Result),
     minato_backend_server:stop(Server).
 
 a_message_that_does_not_belong_in_a_startup_raises_test() ->
@@ -1177,6 +1226,24 @@ tls_connects(ServerOpts, Opts) ->
     Port = minato_backend_server:port(Server),
     Tls = #{ssl => true, ssl_options => minato_backend_server:client_tls(Server)},
     {Server, minato_conn:connect(opts(Port, maps:merge(Tls, Opts)))}.
+
+%% A TLS server that asks for MD5, and what the client sent it.
+md5_over_tls(Opts) ->
+    {ok, _Started} = application:ensure_all_started(ssl),
+    Server = minato_backend_server:start(
+        [[{authentication_md5_password, ~"salt"}], ?READY], #{tls => true}
+    ),
+    Tls = #{
+        ssl => true, ssl_options => minato_backend_server:client_tls(Server), password => ~"pencil"
+    },
+    Result = minato_conn:connect(opts(minato_backend_server:port(Server), maps:merge(Tls, Opts))),
+    _ = [minato_conn:close(Conn) || {ok, Conn} <- [Result]],
+    Sent = [Digest || {password_message, Digest} <- minato_backend_server:received(Server)],
+    minato_backend_server:stop(Server),
+    {Result, Sent}.
+
+checked_fun(_Certificate, _Event, State) ->
+    {valid, State}.
 
 timed(Fun) ->
     Started = erlang:monotonic_time(millisecond),

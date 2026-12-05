@@ -627,9 +627,9 @@ described(Conn, Name, Parameters, End) ->
         {ok, {parameter_status, _Name, _Value}, Read} ->
             described(Read, Name, Parameters, End);
         {ok, {error_response, Reported}, Read} when End =:= flush ->
-            abort(Read, {pgsql_error, Reported});
+            abort(Read, minato_telemetry:server_error(Reported));
         {ok, {error_response, Reported}, Read} ->
-            failed(Read, {pgsql_error, Reported});
+            failed(Read, minato_telemetry:server_error(Reported));
         {ok, Message, _Read} ->
             unexpected(Message, describe);
         {error, Reason} ->
@@ -766,7 +766,7 @@ executed(Conn, Decoder, Runs, unbound) ->
         {ok, bind_complete, Read} ->
             executed(Read, Decoder, Runs, {unknown, undefined});
         {ok, {error_response, Reported}, Read} ->
-            unbound(failed(plain(Read), {pgsql_error, Reported}));
+            unbound(failed(plain(Read), minato_telemetry:server_error(Reported)));
         {ok, Message, _Read} when
             Message =:= parse_complete;
             Message =:= no_data;
@@ -798,7 +798,7 @@ executed(Conn, Decoder, Runs, Tag) ->
         {ok, {ready_for_query, _Status}, Read} ->
             {ok, minato_protocol:result(Tag, joined(Runs, [])), plain(Read)};
         {ok, {error_response, Reported}, Read} ->
-            failed(plain(Read), {pgsql_error, Reported});
+            failed(plain(Read), minato_telemetry:server_error(Reported));
         {ok, Message, _Read} when
             Message =:= parse_complete;
             Message =:= no_data;
@@ -851,7 +851,7 @@ collect(Conn, Opts, Decoder, Rows, Results, Failure) ->
         {ok, {ready_for_query, _Status}, Read} ->
             finished(Read, Results, Failure);
         {ok, {error_response, Reported}, Read} ->
-            collect(Read, Opts, Decoder, Rows, Results, {pgsql_error, Reported});
+            collect(Read, Opts, Decoder, Rows, Results, minato_telemetry:server_error(Reported));
         {ok, _Message, Read} ->
             collect(Read, Opts, Decoder, Rows, Results, Failure);
         {error, Reason} ->

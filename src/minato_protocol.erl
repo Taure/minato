@@ -88,7 +88,9 @@ be copied again on every read as it grew.
 `{error_response, t:fields/0}` is an ordinary decoded message, not an exception.
 A failing statement is a normal outcome of running SQL and the caller has to
 branch on it. `server_error/1` wraps the fields in the tagged form consumers
-match on:
+match on, and `minato_telemetry:server_error/1` is the same form with the
+fields that quote values taken out, which is what minato's query functions
+return:
 
 ```erlang
 {error, {pgsql_error, #{code := ~"23505", constraint := ~"users_email_key"}}}
@@ -683,6 +685,9 @@ result({Command, NumRows}, Rows) ->
 
 -doc """
 Wrap decoded `ErrorResponse` fields in the tagged form a caller branches on.
+
+Every field is kept. What minato itself returns goes through
+`minato_telemetry:server_error/1`, which takes out the ones that quote values.
 
 ```erlang
 1> minato_protocol:server_error(#{code => ~"23505", message => ~"duplicate key"}).
