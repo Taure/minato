@@ -294,6 +294,19 @@ The application environment itself still holds what `sys.config` gave it,
 which is why a password there is better named than written: `{env, Name}` or
 `{file, Path}`.
 
+**A connection in a status is emptied.** A crash report, and the formatted state
+in `sys:get_status/1`, show a pool's or a listener's state and the connections
+in it, idle or in the message that gave one back. Each would carry the SQL of
+the statements it keeps, whatever it has read and not yet handed over, and the
+key a cancel is sent with. They are shown without those. A crash report also
+prints the messages still queued, which nothing formats, so pools and listeners
+are sensitive processes: their mailbox is not printed, and they cannot be
+traced. `sys:log/2` is the exception: `sys:get_status/1` also returns the raw
+messages it logged, which the pool never formats, so do not turn it on for a
+pool holding real data. An exit reason and its stacktrace are printed as they
+are too; no function in a pool or a listener that can fail takes a connection
+as an argument, and a change that made one would have to scrub it.
+
 **A private key never comes back in an error.** `ssl` refuses an option by
 repeating it, so a PEM string put where `key` wants DER would come back in
 `{error, {tls, _}}`, in the `connect_failed` warning and in the telemetry

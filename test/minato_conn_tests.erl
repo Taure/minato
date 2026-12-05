@@ -544,6 +544,24 @@ a_notice_during_startup_is_read_past_test() ->
     ok = minato_conn:close(Conn),
     minato_backend_server:stop(Server).
 
+a_scrubbed_connection_keeps_no_statement_and_no_cancel_key_test() ->
+    {Server, {ok, Opened}} = connects([?READY], #{}),
+    Conn = minato_conn:remember(Opened, ~"SELECT 'kept-statement'", statement),
+    Printed = fun(Term) -> lists:flatten(io_lib:format("~p", [Term])) end,
+    ?assertNotEqual(nomatch, string:find(Printed(Conn), "kept-statement")),
+    ?assertNotEqual(nomatch, string:find(Printed(Conn), "{4242,777}")),
+    [{held, #{conn := Held}}] = minato_conn:scrubbed([{held, #{conn => Conn}}]),
+    Scrubbed = Printed(Held),
+    ?assertEqual(nomatch, string:find(Scrubbed, "kept-statement")),
+    ?assertEqual(nomatch, string:find(Scrubbed, "{4242,777}")),
+    ?assertEqual({0, 64}, minato_conn:statements(Held)),
+    ?assertEqual(
+        [#{user => ~"minato"}], minato_conn:scrubbed([#{user => ~"minato", password => ~"pencil"}])
+    ),
+    ?assertEqual(#{~"server_version" => ~"17.4"}, minato_conn:parameters(Held)),
+    ok = minato_conn:close(Conn),
+    minato_backend_server:stop(Server).
+
 a_cleartext_password_is_refused_on_a_plain_socket_test() ->
     {Server, Result} = connects([[authentication_cleartext_password]], #{
         password => ~"pencil"
