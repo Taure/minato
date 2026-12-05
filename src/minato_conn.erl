@@ -132,6 +132,7 @@ the server issued is the whole of the authorisation.
     age/1,
     recall/2,
     remember/3,
+    scrubbed/1,
     forget/2,
     claim/1,
     statements/1,
@@ -1500,6 +1501,24 @@ under a cached plan looks like.
 -spec forget(conn(), binary()) -> conn().
 forget(#conn{statements = Statements} = Conn, Sql) ->
     Conn#conn{statements = maps:remove(Sql, Statements)}.
+
+-doc false.
+%% For a process's status, which a crash report and `sys:get_status/1` print:
+%% `Term` with every connection in it emptied of what it read and kept, and
+%% every map without its `password`. The statements are keyed by their SQL, the
+%% buffer and the messages not yet read are rows, and the key is the secret a
+%% cancel is sent with. A password is sealed already; this is defence in depth.
+-spec scrubbed(dynamic()) -> dynamic().
+scrubbed(#conn{} = Conn) ->
+    Conn#conn{buffer = ~"", pending = [], statements = #{}, key = undefined};
+scrubbed([Head | Tail]) ->
+    [scrubbed(Head) | scrubbed(Tail)];
+scrubbed(Tuple) when is_tuple(Tuple) ->
+    list_to_tuple(scrubbed(tuple_to_list(Tuple)));
+scrubbed(Map) when is_map(Map) ->
+    maps:map(fun(_Key, Value) -> scrubbed(Value) end, maps:remove(password, Map));
+scrubbed(Other) ->
+    Other.
 
 -doc "How many statements this connection is keeping, and how many it may keep.".
 -spec statements(conn()) -> {non_neg_integer(), non_neg_integer()}.

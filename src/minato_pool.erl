@@ -750,11 +750,11 @@ unencrypted(_Name, false) ->
 
 -doc false.
 -spec format_status(gen_server:format_status()) -> gen_server:format_status().
-%% The options are already sealed; removing the password is defence in depth.
-format_status(#{state := #state{opts = Opts} = State} = Status) ->
-    Status#{state => State#state{opts = maps:remove(password, Opts)}};
+%% A connection, in the state, a message or the `sys` log, keeps the SQL of its
+%% statements and whatever it has read, so each is emptied of those, and the
+%% options lose their already sealed password.
 format_status(Status) ->
-    Status.
+    minato_conn:scrubbed(Status).
 
 -type request() :: {checkout, integer() | infinity} | stats | {give_away, pid(), pid()}.
 

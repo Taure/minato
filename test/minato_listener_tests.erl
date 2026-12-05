@@ -331,6 +331,19 @@ a_listener_shut_down_by_its_parent_says_so_to_the_server_test_() ->
         end
     end}.
 
+the_cancel_key_is_not_in_the_status_test_() ->
+    listening({?MODULE, served}, fun(_Server) ->
+        {status, _Pid, _Module, Items} = sys:get_status(?LISTENER),
+        Printed = lists:flatten(io_lib:format("~p", [Items])),
+        ?assertEqual(nomatch, string:find(Printed, "{4242,777}")),
+        ?assertEqual(nomatch, string:find(Printed, "password")),
+        ?assertNotEqual(nomatch, string:find(Printed, "server_version"))
+    end).
+
+a_status_with_no_state_is_scrubbed_too_test() ->
+    Formatted = minato_listener:format_status(#{message => {connection, kept}}),
+    ?assertEqual(#{message => {connection, kept}}, Formatted).
+
 the_password_is_not_in_the_status_test_() ->
     listening({?MODULE, served}, fun(_Server) ->
         {status, _Pid, _Module, Items} = sys:get_status(?LISTENER),

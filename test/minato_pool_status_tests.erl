@@ -1,0 +1,61 @@
+-module(minato_pool_status_tests).
+-moduledoc false.
+
+-include_lib("eunit/include/eunit.hrl").
+
+-define(POOL, minato_pool_status_tests).
+
+-define(READY, [
+    authentication_ok,
+    {parameter_status, ~"server_version", ~"17.4"},
+    {backend_key_data, 4242, 777},
+    {ready_for_query, idle}
+]).
+
+%% A connection given back keeps the statements it cached, keyed by their SQL,
+%% and the key a cancel is sent with. Neither is in the pool's status, from its
+%% idle connections or from the `sys` log of the checkin that gave it back. The
+%% `sys` debug term next to it is OTP's own and is not formatted by the pool.
+a_connection_given_back_shows_no_statement_and_no_cancel_key_test_() ->
+    {timeout, 30, fun() ->
+        {ok, _Started} = application:ensure_all_started(minato),
+        _ = minato:stop_pool(?POOL),
+        Server = minato_backend_server:start(script()),
+        {ok, _Pid} = minato_owned:pool(?POOL, #{
+            size => 1,
+            min_size => 1,
+            connection => #{
+                password => ~"pencil",
+                host => "127.0.0.1",
+                port => minato_backend_server:port(Server),
+                user => ~"minato",
+                timeout => 1000
+            }
+        }),
+        try
+            {ok, Conn} = minato_pool:checkout(?POOL, 1000),
+            ok = sys:log(?POOL, true),
+            Kept = minato_conn:remember(Conn, ~"SELECT 'kept-statement'", statement),
+            ok = minato_pool:checkin(?POOL, Kept),
+            ?assertMatch(#{idle := 1}, minato:stats(?POOL)),
+            {status, _Server, _Module, [_Dictionary, _Sys, _Parent, _Debug, Formatted]} =
+                sys:get_status(?POOL),
+            Status = lists:flatten(io_lib:format("~p", [Formatted])),
+            ?assertEqual(nomatch, string:find(Status, "kept-statement")),
+            ?assertEqual(nomatch, string:find(Status, "{4242,777}")),
+            ?assertEqual(nomatch, string:find(Status, "password")),
+            ?assertNotEqual(nomatch, string:find(Status, "server_version")),
+            #{message := {checkin, _Self, Scrubbed}} =
+                minato_pool:format_status(#{message => {checkin, self(), Kept}}),
+            ?assertEqual({0, 64}, statements(Scrubbed))
+        after
+            ok = minato:stop_pool(?POOL),
+            minato_backend_server:stop(Server)
+        end
+    end}.
+
+statements(Conn) ->
+    minato_conn:statements(Conn).
+
+script() ->
+    [?READY | lists:duplicate(8, {reply, {minato_pool_growth_tests, answered}})].
