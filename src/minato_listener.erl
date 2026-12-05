@@ -182,7 +182,11 @@ format_status(Status) ->
 %% never carries the options: they hold the password.
 -spec init({name(), dynamic()}) ->
     {ok, #state{}} | {stop, invalid_connection | {invalid_option, atom()}}.
+%% A crash report prints the mailbox as it is, without `format_status/1`, and a
+%% connection queued there holds the SQL of its statements and its cancel key.
+%% A sensitive process has no mailbox to print, and cannot be traced.
 init({Name, Opts}) ->
+    _ = process_flag(sensitive, true),
     starting(Name, minato_secret:opened(Opts)).
 
 -spec starting(name(), dynamic()) ->

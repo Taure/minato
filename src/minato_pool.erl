@@ -665,7 +665,11 @@ options() ->
 %% Options can come from the environment, so anything reaches here. No reason
 %% carries the options themselves: they hold the password.
 -spec init({name(), dynamic()}) -> {ok, #state{}} | {stop, refused()}.
+%% A crash report prints the mailbox as it is, without `format_status/1`, and a
+%% connection queued there holds the SQL of its statements and its cancel key.
+%% A sensitive process has no mailbox to print, and cannot be traced.
 init({Name, Opts}) ->
+    _ = process_flag(sensitive, true),
     starting(Name, minato_secret:opened(Opts)).
 
 -spec starting(name(), dynamic()) -> {ok, #state{}} | {stop, refused()}.

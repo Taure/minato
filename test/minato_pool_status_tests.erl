@@ -58,5 +58,32 @@ a_connection_given_back_shows_no_statement_and_no_cancel_key_test_() ->
         end
     end}.
 
+%% A crash report prints the mailbox without formatting it.
+a_pool_keeps_its_mailbox_out_of_a_crash_report_test_() ->
+    {timeout, 30, fun() ->
+        {ok, _Started} = application:ensure_all_started(minato),
+        _ = minato:stop_pool(?POOL),
+        {ok, _Pool} = minato_owned:pool(?POOL, #{
+            size => 1,
+            min_size => 0,
+            connection => #{host => "127.0.0.1", port => 1, user => ~"minato"}
+        }),
+        try
+            Pid = pool(),
+            ok = sys:suspend(Pid),
+            Pid ! {queued, ~"kept-statement"},
+            ?assertEqual({message_queue_len, 1}, erlang:process_info(Pid, message_queue_len)),
+            ?assertEqual({messages, []}, erlang:process_info(Pid, messages)),
+            ok = sys:resume(Pid)
+        after
+            ok = minato:stop_pool(?POOL)
+        end
+    end}.
+
+pool() ->
+    case whereis(?POOL) of
+        Pid when is_pid(Pid) -> Pid
+    end.
+
 script() ->
     [?READY | lists:duplicate(8, {reply, {minato_pool_growth_tests, answered}})].
