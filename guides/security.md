@@ -239,11 +239,16 @@ module that has been reloaded twice raises `badfun`.
 
 `sys.config` cannot hold a fun, and a password written into it sits in the
 application environment, in the release, and in whatever copied the release.
-Name where the password is instead: `{env, "PGPASSWORD"}` for an environment
-variable, `{file, "/run/secrets/db"}` for a mounted secret. Either is read on
+Name where the password is instead: `{file, "/run/secrets/db"}` for a mounted
+secret, or `{env, "PGPASSWORD"}` for an environment variable. Either is read on
 every connection attempt, so a rotated secret is picked up by the next
 connection, and one that cannot be read fails the connect naming where minato
-looked, never what it found.
+looked, never what it found. Prefer the file: a variable is inherited by every
+program the node starts with `os:cmd/1` or a port, and can be read from
+`/proc/<pid>/environ`. Give the file mode `0400` or `0440`, readable by the
+node's user only. Only a regular file is read, so a FIFO or a device in its
+place fails rather than waits, but a stalled network mount still holds the
+connect while the read waits for it.
 
 ## What reaches a log
 

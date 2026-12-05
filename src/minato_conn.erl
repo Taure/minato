@@ -265,7 +265,9 @@ trailing newline, `\n` or `\r\n`, is not part of it. One that cannot be read,
 or is empty, raises `{minato_conn, #{reason := {password_unavailable, Where}}}`,
 with `Where` as `{env, Name}` or `{file, Path, Reason}`, naming where it looked
 and never what it found; a pool or listener retries it as a failed connect. A
-variable name is a string without `=`, and a path has no null in it.
+variable name is a string without `=`, a path has no null in it, and only a
+regular file is read, through any link to it. Prefer the file: a variable is
+inherited by every program the node starts.
 
 `user`, `database` and everything in `parameters` go into the `StartupMessage`
 as null terminated strings, so none of them may hold a null byte: `connect/1`

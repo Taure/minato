@@ -213,6 +213,18 @@ a_password_is_read_from_where_it_is_named_test_() ->
                     )
                 ),
                 ?_assertError(
+                    {minato_conn, #{reason := {password_unavailable, {file, _Dir, directory}}}},
+                    minato_secret:password({file, filename:dirname(Path)})
+                ),
+                ?_test(begin
+                    Target = Written("-bare", ?PROBE),
+                    Link = Path ++ "-link",
+                    _ = file:delete(Link),
+                    ok = file:make_symlink(Target, Link),
+                    ?assertEqual(?PROBE, minato_secret:password({file, Link})),
+                    ok = file:delete(Link)
+                end),
+                ?_assertError(
                     {minato_conn, #{reason := {password_unavailable, {file, _Empty, empty}}}},
                     minato_secret:password({file, Written("-empty", ~"\n")})
                 ),

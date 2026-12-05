@@ -12,6 +12,8 @@
 %% called, while its environment can still be read. A fun from anywhere else is
 %% the caller's own and is called.
 
+-include_lib("kernel/include/file.hrl").
+
 -export([
     seal_options/1, opened/1, connection/1, revealed/1, inner/1, password/1, reference/1, text/1
 ]).
@@ -112,10 +114,20 @@ from_env(Name) ->
         Password -> converted(Password)
     end.
 
-%% A file written by `echo` or an editor ends in a newline the password does
-%% not have. An empty one is a secret mounted before it was filled.
+%% Only a regular file is read, through any link to it: reading a FIFO or a
+%% device would hold the connect for as long as nothing writes to it. A file
+%% written by `echo` or an editor ends in a newline the password does not have,
+%% and an empty one is a secret mounted before it was filled.
 -spec from_file(file:filename_all()) -> binary().
 from_file(Path) ->
+    case file:read_file_info(Path) of
+        {ok, #file_info{type = regular}} -> read(Path);
+        {ok, #file_info{type = Type}} -> unavailable({file, Path, Type});
+        {error, Reason} -> unavailable({file, Path, Reason})
+    end.
+
+-spec read(file:filename_all()) -> binary().
+read(Path) ->
     case file:read_file(Path) of
         {ok, Read} -> filled(Path, unterminated(Read));
         {error, Reason} -> unavailable({file, Path, Reason})
