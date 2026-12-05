@@ -187,6 +187,25 @@ an_answer_that_does_not_belong_to_a_describe_is_raised_test() ->
 %% A statement kept for the first time that does not run
 %%----------------------------------------------------------------------
 
+a_refused_statement_is_handed_back_without_the_row_it_quotes_test() ->
+    Refused =
+        {error_response, #{
+            severity => ~"ERROR",
+            code => ~"23505",
+            message => <<"duplicate key value violates unique constraint \"t_k\"">>,
+            detail => ~"Key (k)=(hunter2) already exists.",
+            constraint => ~"t_k"
+        }},
+    {Server, Conn} = connected([[Refused, {ready_for_query, idle}]]),
+    ?assertMatch(
+        {error,
+            {pgsql_error,
+                #{code := ~"23505", constraint := ~"t_k", message := ~"redacted"} = Fields},
+            _Read} when not is_map_key(detail, Fields),
+        minato_query:simple(Conn, ~"INSERT INTO t VALUES ('hunter2')")
+    ),
+    minato_backend_server:stop(Server).
+
 a_first_use_the_server_refuses_to_run_keeps_the_statement_test() ->
     Refused = [[], [], [refused(~"22012")] ++ ?IDLE],
     Script = parsed([?INT4], [?INT4]) ++ Refused ++ ran([<<8:32>>]),

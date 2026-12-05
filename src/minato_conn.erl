@@ -1883,7 +1883,7 @@ reraise(Class, Reason, Stacktrace) ->
 authenticate(Conn, State, Asked) ->
     case awaited(Conn) of
         {ok, {error_response, Fields}, Read} ->
-            closing(Read, {pgsql_error, Fields});
+            closing(Read, minato_telemetry:server_error(Fields));
         {ok, {notice_response, _Fields}, Read} ->
             authenticate(Read, State, Asked);
         {ok, Message, Read} ->
@@ -1918,7 +1918,7 @@ settle(Conn) ->
         {ok, {ready_for_query, _Status}, Read} ->
             {ok, Read#conn{opening = infinity}};
         {ok, {error_response, Fields}, Read} ->
-            closing(Read, {pgsql_error, Fields});
+            closing(Read, minato_telemetry:server_error(Fields));
         {ok, Message, Read} ->
             ok = close(Read),
             bad(Message, unexpected_during_startup, undefined);

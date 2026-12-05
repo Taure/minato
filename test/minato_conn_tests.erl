@@ -690,6 +690,16 @@ an_error_response_during_startup_is_returned_test() ->
     ?assertMatch({error, {pgsql_error, #{code := ~"28P01"}}}, Result),
     minato_backend_server:stop(Server).
 
+an_error_response_after_authentication_is_returned_without_what_it_quotes_test() ->
+    Refusal = #{
+        code => ~"3D000",
+        message => <<"database \"tenant_acme\" does not exist">>,
+        detail => ~"tenant_acme"
+    },
+    {Server, Result} = connects([[authentication_ok, {error_response, Refusal}]], #{}),
+    ?assertEqual({error, {pgsql_error, #{code => ~"3D000", message => ~"redacted"}}}, Result),
+    minato_backend_server:stop(Server).
+
 a_message_that_does_not_belong_in_a_startup_raises_test() ->
     Script = [[authentication_ok, bind_complete]],
     ?assertError(

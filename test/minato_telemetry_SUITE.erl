@@ -202,8 +202,8 @@ a_value_the_server_quotes_back_is_not_in_an_event(_Config) ->
     Secret = ~"hunter2",
     {error, {pgsql_error, Returned}} = minato:query(?POOL, ~"SELECT $1::text::int4", [Secret]),
     {_Stop, StopMeta} = awaited([minato, query, stop], #{outcome => error}),
-    ?assertMatch(#{message := _Quoting}, Returned),
-    ?assert(holds(Secret, Returned)),
+    ?assertMatch(#{code := ~"22P02", message := ~"redacted"}, Returned),
+    ?assertNot(holds(Secret, Returned)),
     ?assertMatch(#{reason := {pgsql_error, #{code := ~"22P02", severity := ~"ERROR"}}}, StopMeta),
     ?assertNot(holds(Secret, StopMeta)),
     ?assertNot(holds(Secret, drained())).
@@ -224,7 +224,8 @@ a_value_that_would_not_encode_is_not_in_an_event(_Config) ->
 values_are_in_an_event_when_asked_for(_Config) ->
     ok = application:set_env(minato, log_values, true),
     Secret = ~"hunter2",
-    {error, _Reason} = minato:query(?POOL, ~"SELECT $1::text::int4", [Secret]),
+    {error, Reason} = minato:query(?POOL, ~"SELECT $1::text::int4", [Secret]),
+    ?assert(holds(Secret, Reason)),
     {_Stop, StopMeta} = awaited([minato, query, stop], #{outcome => error}),
     ?assert(holds(Secret, StopMeta)),
     ?assertError(
