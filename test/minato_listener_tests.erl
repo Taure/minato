@@ -13,6 +13,8 @@ something has already gone wrong.
 -export([served/1, published/1, published_at_length/1, refusing/1, garbled/1, deaf/1]).
 -export([interrupting/1, turning/1]).
 
+%% How long one attempt at a socket that closes at once may add to a wait.
+-define(ATTEMPT, 50).
 -define(LISTENER, minato_listener_tests_listener).
 -define(TURNED, minato_listener_tests_turned).
 
@@ -178,25 +180,55 @@ a_listener_with_nothing_to_connect_to_says_so_and_goes_on_trying_test_() ->
     end}.
 
 %% Every listener that lost the same server would otherwise ask for it again
-%% at the same instants, each time the wait doubled. The first wait is over
-%% before anybody can watch, so the ones after it are what is looked at.
+%% at the same instants, each time the wait doubled. A listener is a sensitive
+%% process and cannot be traced, so the waits are read off when its attempts
+%% arrive at a socket that takes each one and closes it: each is in the upper
+%% half of what the backoff allows, give or take the attempt itself.
 a_listener_that_cannot_connect_waits_a_time_of_its_own_test_() ->
     {timeout, 30, fun() ->
-        Server = minato_backend_server:start(script({?MODULE, served})),
-        Port = minato_backend_server:port(Server),
-        minato_backend_server:stop(Server),
-        {ok, Pid} = minato_listener:start_link(?LISTENER, #{
+        {ok, Listen} = gen_tcp:listen(0, [binary, {active, false}, {ip, loopback}]),
+        {ok, Port} = inet:port(Listen),
+        {ok, _Pid} = minato_listener:start_link(?LISTENER, #{
             connection => (connection(Port))#{connect_timeout => 200}
         }),
         try
-            Waits = waits(Pid, 3),
-            Longest = [200, 400, 800],
-            ?assertEqual([], outside(Waits, Longest), Waits),
-            ?assertNotEqual(Longest, Waits)
+            Waits = gaps(attempts(Listen, 4)),
+            ?assertEqual([], outside(Waits, [100, 200, 400]), Waits)
         after
-            ok = minato_listener:stop(?LISTENER)
+            ok = minato_listener:stop(?LISTENER),
+            gen_tcp:close(Listen)
         end
     end}.
+
+attempts(_Listen, 0) ->
+    [];
+attempts(Listen, Count) ->
+    {ok, Socket} = gen_tcp:accept(Listen, 5000),
+    At = erlang:monotonic_time(millisecond),
+    ok = gen_tcp:close(Socket),
+    [At | attempts(Listen, Count - 1)].
+
+%% When each of the listener's next attempts reached the server, as it said so.
+started(_Server, 0) ->
+    [];
+started(#{pid := Pid} = Server, Count) ->
+    receive
+        {minato_backend_server, Pid, {startup, _Parameters}} ->
+            [erlang:monotonic_time(millisecond) | started(Server, Count - 1)];
+        {minato_backend_server, Pid, _Other} ->
+            started(Server, Count)
+    after 5000 -> []
+    end.
+
+listener() ->
+    case whereis(?LISTENER) of
+        Pid when is_pid(Pid) -> Pid
+    end.
+
+gaps([First, Second | Rest]) ->
+    [Second - First | gaps([Second | Rest])];
+gaps(_Last) ->
+    [].
 
 a_connection_that_drops_is_listened_on_again_and_announced_test_() ->
     listening({?MODULE, garbled}, fun(Server) ->
@@ -245,18 +277,16 @@ a_listener_told_to_reconnect_while_connected_opens_nothing_test_() ->
 %% once, however many places notice, so one wait is started for it and each
 %% wait is the first: none of them is the doubled one a second would be.
 a_connection_lost_while_resubscribing_is_waited_for_once_test_() ->
-    listening({?MODULE, turning}, fun(_Server) ->
-        Listener = whereis(?LISTENER),
+    listening({?MODULE, turning}, fun(Server) ->
         ok = minato_listener:listen(?LISTENER, ~"jobs"),
-        ok = watched(Listener),
+        _ = minato_backend_server:received(Server, 0),
         try
             ?TURNED = ets:new(?TURNED, [named_table]),
             ?assertMatch({error, _Reason}, minato_listener:listen(?LISTENER, ~"mail")),
-            Waits = waited(Listener, 4),
-            ?assert(lists:all(fun(Wait) -> Wait >= 50 andalso Wait =< 100 end, Waits), Waits)
+            Waits = gaps(started(Server, 5)),
+            ?assertEqual([], outside(Waits, [100, 100, 100, 100]), Waits)
         after
-            true = ets:delete(?TURNED),
-            unwatched(Listener)
+            true = ets:delete(?TURNED)
         end,
         ?assertEqual([resubscribed], announcements(1)),
         ?assertEqual(#{~"jobs" => 1}, minato_listener:channels(?LISTENER))
@@ -330,6 +360,29 @@ a_listener_shut_down_by_its_parent_says_so_to_the_server_test_() ->
             minato_backend_server:stop(Server)
         end
     end}.
+
+the_cancel_key_is_not_in_the_status_test_() ->
+    listening({?MODULE, served}, fun(_Server) ->
+        {status, _Pid, _Module, Items} = sys:get_status(?LISTENER),
+        Printed = lists:flatten(io_lib:format("~p", [Items])),
+        ?assertEqual(nomatch, string:find(Printed, "{4242,777}")),
+        ?assertEqual(nomatch, string:find(Printed, "password")),
+        ?assertNotEqual(nomatch, string:find(Printed, "server_version"))
+    end).
+
+a_listener_keeps_its_mailbox_out_of_a_crash_report_test_() ->
+    listening({?MODULE, served}, fun(_Server) ->
+        Pid = listener(),
+        ok = sys:suspend(Pid),
+        Pid ! {queued, ~"payload"},
+        ?assertEqual({message_queue_len, 1}, erlang:process_info(Pid, message_queue_len)),
+        ?assertEqual({messages, []}, erlang:process_info(Pid, messages)),
+        ok = sys:resume(Pid)
+    end).
+
+a_status_with_no_state_is_kept_test() ->
+    Formatted = minato_listener:format_status(#{message => {connection, kept}}),
+    ?assertEqual(#{message => {connection, kept}}, Formatted).
 
 the_password_is_not_in_the_status_test_() ->
     listening({?MODULE, served}, fun(_Server) ->
@@ -481,36 +534,10 @@ notifications(Count) ->
 
 %% The waits that are not in the upper half of the longest each could be.
 outside(Waits, Longest) ->
-    [Wait || {Wait, Most} <- lists:zip(Waits, Longest), Wait < Most div 2 orelse Wait > Most].
-
-%% How long the listener waits before each of its next attempts, read off the
-%% timers it starts.
-waits(Pid, Count) ->
-    ok = watched(Pid),
-    try
-        waited(Pid, Count)
-    after
-        unwatched(Pid)
-    end.
-
-watched(Pid) ->
-    _ = erlang:trace_pattern({erlang, send_after, 3}, true, []),
-    _ = erlang:trace(Pid, true, [call]),
-    ok.
-
-waited(Pid, Count) ->
     [
-        receive
-            {trace, Pid, call, {erlang, send_after, [Wait, Pid, reconnect]}} -> Wait
-        after 1000 -> missing
-        end
-     || _Each <- lists:seq(1, Count)
+        Wait
+     || {Wait, Most} <- lists:zip(Waits, Longest), Wait < Most div 2 orelse Wait > Most + ?ATTEMPT
     ].
-
-unwatched(Pid) ->
-    _ = erlang:trace(Pid, false, [call]),
-    _ = erlang:trace_pattern({erlang, send_after, 3}, false, []),
-    ok.
 
 announcements(Count) ->
     [

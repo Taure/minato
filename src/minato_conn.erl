@@ -139,6 +139,7 @@ the server issued is the whole of the authorisation.
     age/1,
     recall/2,
     remember/3,
+    scrubbed/1,
     forget/2,
     claim/1,
     statements/1,
@@ -233,7 +234,8 @@ How to reach a server and who to be.
 #{host => inet:socket_address() | inet:hostname(),
   port => inet:port_number(),
   user := binary(),
-  password => binary() | string() | fun(() -> binary() | string()),
+  password => binary() | string() | fun(() -> binary() | string())
+            | {env, string()} | {file, file:filename_all()},
   database => binary(),
   parameters => #{binary() => binary()},
   ssl => boolean(),
@@ -261,6 +263,19 @@ made it, where a closure from a module reloaded twice raises `badfun`. A
 password given as a string, or returned as one by the fun, is converted to a
 binary, and one that is not valid text raises
 `{minato_conn, #{reason := not_text}}` without the password.
+
+`password` may instead say where the password is: `{env, Name}` for an
+environment variable, `{file, Path}` for a file, such as a mounted secret. That
+is the form for `sys.config`, which cannot hold a fun and would otherwise hold
+the password itself. It is read on every connection attempt, so a secret
+rotated where it lives is picked up by the next connection, and a file's one
+trailing newline, `\n` or `\r\n`, is not part of it. One that cannot be read,
+or is empty, raises `{minato_conn, #{reason := {password_unavailable, Where}}}`,
+with `Where` as `{env, Name}` or `{file, Path, Reason}`, naming where it looked
+and never what it found; a pool or listener retries it as a failed connect. A
+variable name is a string without `=`, a path has no null in it, and only a
+regular file is read, through any link to it. Prefer the file: a variable is
+inherited by every program the node starts.
 
 `user`, `database` and everything in `parameters` go into the `StartupMessage`
 as null terminated strings, so none of them may hold a null byte: `connect/1`
@@ -339,7 +354,12 @@ connection waits for the server to close first, to at most a second; see
     host => inet:socket_address() | inet:hostname(),
     port => inet:port_number(),
     user := binary(),
-    password => binary() | string() | fun(() -> binary() | string()),
+    password =>
+        binary()
+        | string()
+        | fun(() -> binary() | string())
+        | {env, string()}
+        | {file, file:filename_all()},
     database => binary(),
     parameters => #{binary() => binary()},
     ssl => boolean(),
@@ -496,7 +516,9 @@ asked for are a session the caller believes it has.
 `{local, Path}`, and not a binary; `channel_binding` is `prefer`, `require` or
 `disable`; `ssl` is a boolean;
 `auth` is a list of at least one of `scram_sha_256`, `md5`, `cleartext` and
-`none`; `password` is a binary, a string or a fun that answers one;
+`none`; `password` is a binary, a string, a fun that answers one,
+`{env, Name}` with `Name` a string, or `{file, Path}` with `Path` a string or a
+binary;
 `ssl_options` is a list of options, in which `verify` is `verify_peer` or
 `verify_none`, the handshake is not paused with `{handshake, hello}`, and no
 session is kept for another connection or resumed from one: `reuse_sessions`
@@ -567,7 +589,13 @@ valid(ssl_options, Options, Opts) ->
     maps:get(ssl, Opts, false) =:= true andalso tls_shaped(minato_secret:revealed(Options));
 valid(password, Sealed, _Opts) ->
     Password = minato_secret:inner(Sealed),
-    is_binary(Password) orelse is_function(Password, 0) orelse minato_secret:text(Password);
+    case minato_secret:reference(Password) of
+        not_a_reference ->
+            is_binary(Password) orelse is_function(Password, 0) orelse
+                minato_secret:text(Password);
+        Readable ->
+            Readable
+    end;
 valid(Time, Timeout, _Opts) when
     Time =:= connect_timeout; Time =:= timeout; Time =:= cancel_timeout
 ->
@@ -1514,6 +1542,26 @@ under a cached plan looks like.
 -spec forget(conn(), binary()) -> conn().
 forget(#conn{statements = Statements} = Conn, Sql) ->
     Conn#conn{statements = maps:remove(Sql, Statements)}.
+
+-doc false.
+%% For a process's status, which a crash report and `sys:get_status/1` print:
+%% `Term` with every connection in it emptied of what it read and kept, and
+%% every map without its `password`. The statements are keyed by their SQL, the
+%% buffer and the messages not yet read are rows, and the key is the secret a
+%% cancel is sent with. A password is sealed already; this is defence in depth.
+-spec scrubbed(dynamic()) -> dynamic().
+scrubbed(#conn{opts = Opts} = Conn) ->
+    Conn#conn{
+        buffer = ~"", pending = [], statements = #{}, key = undefined, opts = scrubbed(Opts)
+    };
+scrubbed([Head | Tail]) ->
+    [scrubbed(Head) | scrubbed(Tail)];
+scrubbed(Tuple) when is_tuple(Tuple) ->
+    list_to_tuple(scrubbed(tuple_to_list(Tuple)));
+scrubbed(Map) when is_map(Map) ->
+    maps:map(fun(_Key, Value) -> scrubbed(Value) end, maps:remove(password, Map));
+scrubbed(Other) ->
+    Other.
 
 -doc "How many statements this connection is keeping, and how many it may keep.".
 -spec statements(conn()) -> {non_neg_integer(), non_neg_integer()}.

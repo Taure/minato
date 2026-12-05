@@ -342,6 +342,18 @@ unknown_options() ->
         {ssl_options, ending_in({verify, verify_peer}, cacerts)},
         {password, 42},
         {password, undefined},
+        {password, {env, ""}},
+        {password, {env, 42}},
+        {password, {env, ~"MINATO_PASSWORD"}},
+        {password, {env, "PG=PASS"}},
+        {password, {env, "PG\0PASS"}},
+        {password, {env, ["PG", ~"PASS"]}},
+        {password, {file, ~"/run/\0secrets"}},
+        {password, {file, minato}},
+        {password, {file, ""}},
+        {password, {file, ~""}},
+        {password, {file, 42}},
+        {password, {vault, "db"}},
         {host, ~"db.example.invalid"},
         {host, 5432},
         {host, {127, 0, 1}},
@@ -559,6 +571,24 @@ a_required_binding_refuses_md5_over_tls_test() ->
         md5_over_tls(#{channel_binding => require})
     ).
 
+a_scrubbed_connection_keeps_no_statement_and_no_cancel_key_test() ->
+    {Server, {ok, Opened}} = connects([?READY], #{}),
+    Conn = minato_conn:remember(Opened, ~"SELECT 'kept-statement'", statement),
+    Printed = fun(Term) -> lists:flatten(io_lib:format("~p", [Term])) end,
+    ?assertNotEqual(nomatch, string:find(Printed(Conn), "kept-statement")),
+    ?assertNotEqual(nomatch, string:find(Printed(Conn), "{4242,777}")),
+    [{held, #{conn := Held}}] = minato_conn:scrubbed([{held, #{conn => Conn}}]),
+    Scrubbed = Printed(Held),
+    ?assertEqual(nomatch, string:find(Scrubbed, "kept-statement")),
+    ?assertEqual(nomatch, string:find(Scrubbed, "{4242,777}")),
+    ?assertEqual({0, 64}, minato_conn:statements(Held)),
+    ?assertEqual(
+        [#{user => ~"minato"}], minato_conn:scrubbed([#{user => ~"minato", password => ~"pencil"}])
+    ),
+    ?assertEqual(#{~"server_version" => ~"17.4"}, minato_conn:parameters(Held)),
+    ok = minato_conn:close(Conn),
+    minato_backend_server:stop(Server).
+
 a_cleartext_password_is_refused_on_a_plain_socket_test() ->
     {Server, Result} = connects([[authentication_cleartext_password]], #{
         password => ~"pencil"
@@ -594,6 +624,49 @@ a_password_given_as_a_string_is_answered_as_its_binary_test() ->
     ?assertEqual(digest(Binary), digest(Text)),
     minato_backend_server:stop(Text),
     minato_backend_server:stop(Binary).
+
+%% `sys.config` cannot hold a fun, so it names where the password is.
+a_password_named_by_where_it_is_is_answered_as_the_password_test_() ->
+    {setup,
+        fun() ->
+            Path = filename:join(
+                filename:basedir(user_cache, "minato"), "minato_conn_tests.password"
+            ),
+            ok = filelib:ensure_dir(Path),
+            ok = file:write_file(Path, ~"pencil\n"),
+            true = os:putenv("MINATO_CONN_TESTS_PASSWORD", "pencil"),
+            Path
+        end,
+        fun(Path) ->
+            true = os:unsetenv("MINATO_CONN_TESTS_PASSWORD"),
+            file:delete(Path)
+        end,
+        fun(Path) ->
+            [
+                ?_assertEqual(digested(~"pencil"), digested({env, "MINATO_CONN_TESTS_PASSWORD"})),
+                ?_assertEqual(digested(~"pencil"), digested({file, Path}))
+            ]
+        end}.
+
+a_password_that_cannot_be_read_is_a_failed_connect_naming_where_it_looked_test() ->
+    true = os:unsetenv("MINATO_CONN_TESTS_UNSET"),
+    Server = minato_backend_server:start([[{authentication_md5_password, ~"salt"}]]),
+    Opts = opts(minato_backend_server:port(Server), #{
+        password => {env, "MINATO_CONN_TESTS_UNSET"}, auth => [md5]
+    }),
+    ?assertEqual(
+        {error, {minato_conn, {password_unavailable, {env, "MINATO_CONN_TESTS_UNSET"}}}},
+        minato_conn:attempt(Opts)
+    ),
+    minato_backend_server:stop(Server).
+
+digested(Password) ->
+    Script = [[{authentication_md5_password, ~"salt"}], ?READY],
+    {Server, {ok, Conn}} = connects(Script, #{password => Password, auth => [md5]}),
+    ok = minato_conn:close(Conn),
+    Digest = digest(Server),
+    minato_backend_server:stop(Server),
+    Digest.
 
 a_password_fun_answering_a_string_is_answered_as_its_binary_test() ->
     Script = [[{authentication_md5_password, ~"salt"}], ?READY],

@@ -250,6 +250,19 @@ credential that expires while you hold it. Give a named function,
 still works after the module that made it is reloaded, where a closure from a
 module that has been reloaded twice raises `badfun`.
 
+`sys.config` cannot hold a fun, and a password written into it sits in the
+application environment, in the release, and in whatever copied the release.
+Name where the password is instead: `{file, "/run/secrets/db"}` for a mounted
+secret, or `{env, "PGPASSWORD"}` for an environment variable. Either is read on
+every connection attempt, so a rotated secret is picked up by the next
+connection, and one that cannot be read fails the connect naming where minato
+looked, never what it found. Prefer the file: a variable is inherited by every
+program the node starts with `os:cmd/1` or a port, and can be read from
+`/proc/<pid>/environ`. Give the file mode `0400` or `0440`, readable by the
+node's user only. Only a regular file is read, so a FIFO or a device in its
+place fails rather than waits, but a stalled network mount still holds the
+connect while the read waits for it.
+
 ## What reaches a log
 
 **Parameters never do.** Not in a log and not in a telemetry event, unless
@@ -295,7 +308,22 @@ and a pool setting that is not a number or an atom is not repeated in that
 reason. A password given as a string that is not text is refused when the pool
 starts, and a `host` with an `@` or a `/` in it, which is a connection URL
 rather than a host. Pools, listeners and connections hold them the same way.
-The application environment itself still holds what `sys.config` gave it.
+The application environment itself still holds what `sys.config` gave it,
+which is why a password there is better named than written: `{env, Name}` or
+`{file, Path}`.
+
+**A connection in a status is emptied.** A crash report, and the formatted state
+in `sys:get_status/1`, show a pool's or a listener's state and the connections
+in it, idle or in the message that gave one back. Each would carry the SQL of
+the statements it keeps, whatever it has read and not yet handed over, and the
+key a cancel is sent with. They are shown without those. A crash report also
+prints the messages still queued, which nothing formats, so pools and listeners
+are sensitive processes: their mailbox is not printed, and they cannot be
+traced. `sys:log/2` is the exception: `sys:get_status/1` also returns the raw
+messages it logged, which the pool never formats, so do not turn it on for a
+pool holding real data. An exit reason and its stacktrace are printed as they
+are too; no function in a pool or a listener that can fail takes a connection
+as an argument, and a change that made one would have to scrub it.
 
 **A private key never comes back in an error.** `ssl` refuses an option by
 repeating it, so a PEM string put where `key` wants DER would come back in
