@@ -284,7 +284,8 @@ so is any server on a connection without TLS, where there is nothing to bind
 to. Those are the semantics of `channel_binding=require` in libpq.
 
 `auth` is the list of methods the server may ask for. It defaults to all four
-under `ssl => true`, and to all but `md5` without it. It is what `require_auth` is in libpq, with `scram_sha_256` for
+under `ssl => true`, and to all but `md5` without it, a Unix socket included.
+It is what `require_auth` is in libpq, with `scram_sha_256` for
 `scram-sha-256`, `md5` for `md5`, `cleartext` for `password` and `none` for
 `none`. A method outside the list is refused with
 `{error, {auth_method_refused, Method}}` before it is answered, so

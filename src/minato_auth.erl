@@ -65,9 +65,9 @@ other two are here because a PostgreSQL is not always a recent PostgreSQL, and
 they cost a handful of lines each.
 
 MD5 is broken as a hash and PostgreSQL has deprecated it, so a server asking for
-it is one to reconfigure rather than one to trust. minato answers anyway,
-because refusing would only mean a connection that cannot be made at all,
-whereas the server has already decided what it will accept.
+it is one to reconfigure rather than one to trust. minato answers it under TLS,
+and without TLS only when `auth` lists `md5`, because there the response can be
+cracked by anybody who reads it; see `m:minato_conn`.
 
 GSSAPI, SSPI and the rest of the `Authentication` codes never reach this module:
 `m:minato_protocol` models the four above and raises on any other code as it

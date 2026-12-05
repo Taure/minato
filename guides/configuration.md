@@ -18,7 +18,7 @@ directly.
 | `ssl` | `false` | |
 | `ssl_options` | verify against the OS trust store | each option replaces one default |
 | `channel_binding` | `prefer` under TLS, `disable` without | `require` accepts `SCRAM-SHA-256-PLUS` and refuses every other method, including a server that asks for no password |
-| `auth` | every method | the methods a server may ask for, as libpq's `require_auth`; `[scram_sha_256]` to accept nothing else |
+| `auth` | every method under `ssl => true`, all but `md5` without it | the methods a server may ask for, as libpq's `require_auth`; `[scram_sha_256]` to accept nothing else |
 | `connect_timeout` | `5000` | covers the TCP connect, the answer to the TLS request and the TLS handshake together; `infinity` to wait |
 | `timeout` | `15000` | the per read timeout, the default statement deadline, and how long the opening exchange may take from the startup message to `ReadyForQuery`; `infinity` to wait, which also takes away the only bound on how long one call goes on reading: rows that keep arriving are read for as long as they come |
 | `cancel_timeout` | `5000` | how long a cancelled statement has to acknowledge; on Windows also how long closing a TLS connection waits for the server to close first, never more than a second; `infinity` takes away the same bound as `timeout => infinity` does |
@@ -27,8 +27,10 @@ directly.
 | `transport` | `socket` | `inet` goes back to the driver every BEAM program uses |
 | `frame_opts` | `#{max_message_length => 67108864}` | raise it only for a single value near PostgreSQL's 1 GB limit |
 
-The defaults connect to any PostgreSQL there is. The setting for a network
-anybody else is on is this, in every connection's options:
+The defaults connect to any PostgreSQL there is, except one that asks for MD5
+without TLS, which needs `auth` to list `md5`; that includes a Unix socket. The
+setting for a network anybody else is on is this, in every connection's
+options:
 
 ```erlang
 #{ssl => true,
@@ -36,14 +38,16 @@ anybody else is on is this, in every connection's options:
   channel_binding => require}
 ```
 
-Without `ssl => true` nothing is encrypted and an MD5 or SCRAM exchange can be
-relayed by anybody on the path. With it and the default `auth`, whoever holds a
-certificate the client accepts can ask for the password and is given it, and
-`channel_binding => prefer` binds only when the server offers to. The three
-together close all of that; the
+Without `ssl => true` nothing is encrypted and a SCRAM exchange, or an MD5 one
+`auth` allowed, can be relayed by anybody on the path. With it and the default
+`auth`, whoever holds a certificate the client accepts can ask for the password
+and is given it, and `channel_binding => prefer` binds only when the server
+offers to. The three together close all of that; the
 [security guide](security.md) has the reasoning. They are not the defaults
 because a client cannot know how a server it has not met is configured, and
-changing them would stop 1.x deployments from connecting.
+changing them would stop deployments from connecting. The one default that did
+change, in 2.0, is MD5 without TLS, because there the response itself is what
+somebody on the path can crack.
 
 A pool whose options leave `ssl` out, towards a `host` that is not this
 machine, logs one warning when it starts: `#{event => unencrypted_connection,

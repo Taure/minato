@@ -791,7 +791,6 @@ an_md5_password_is_answered_under_tls_without_being_listed_test() ->
     {Server, Result} = tls_connects([[{authentication_md5_password, ~"salt"}], ?READY], #{
         password => ~"pencil"
     }),
-    ?assertMatch({ok, _Conn}, Result),
     {ok, Conn} = Result,
     ok = minato_conn:close(Conn),
     Received = minato_backend_server:received(Server),

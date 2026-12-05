@@ -11,9 +11,9 @@ those you have to ask for.
   channel_binding => require}
 ```
 
-The defaults connect to any PostgreSQL there is, and leave three things open to
-somebody on the path: without `ssl => true` nothing is encrypted and an MD5 or
-SCRAM exchange can be relayed; with it and the default `auth`, whoever holds a
+The defaults connect to any PostgreSQL there is, MD5 without TLS apart, and
+leave three things open to somebody on the path: without `ssl => true` nothing
+is encrypted and a SCRAM exchange can be relayed; with it and the default `auth`, whoever holds a
 certificate the client accepts can ask for the password itself; and
 `channel_binding => prefer` binds only when the server offers to. The three
 options above close all of it, and the sections below say why each is needed.
@@ -110,13 +110,15 @@ all four that PostgreSQL offers. On a plain socket two rules apply:
 - **An MD5 response is refused unless `auth` lists `md5`.** It is the password's
   digest under a four byte salt, which whoever is on the wire can crack offline,
   and a server that asks for MD5 is how somebody in its place talks a client
-  that would have used SCRAM down to it. A server that only does MD5, over a
-  socket nobody else can read, is reached with `auth => [md5]`.
+  that would have used SCRAM down to it. A Unix socket counts as plain too,
+  which is the same rule cleartext follows. A server that only does MD5, over a
+  socket nobody else can read, a `local ... md5` line in `pg_hba.conf` among
+  them, is reached with `auth => [md5]`.
 
 The default is permissive because a client cannot know how a server it has not
 met is configured. A deployment does know, and should say so: the server picks
 the method, so a client that accepts all of them will hand an MD5 response, or
-over TLS the password itself, to anything that asks. `auth` is what libpq calls
+the password itself, to anything that asks over TLS. `auth` is what libpq calls
 `require_auth`:
 
 | `auth` | `require_auth` | the server asked for |
