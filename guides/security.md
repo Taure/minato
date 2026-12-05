@@ -279,11 +279,13 @@ starts, and a `host` with an `@` or a `/` in it, which is a connection URL
 rather than a host. Pools, listeners and connections hold them the same way.
 The application environment itself still holds what `sys.config` gave it.
 
-**A connection in a status is emptied.** A crash report and
-`sys:get_status/1` print a pool's or a listener's state, and the connections in
-it, idle or in the message that gave one back. Each would carry the SQL of the
-statements it keeps, whatever it has read and not yet handed over, and the key
-a cancel is sent with. They are printed without those.
+**A connection in a status is emptied.** A crash report, and the formatted state
+in `sys:get_status/1`, show a pool's or a listener's state and the connections
+in it, idle or in the message that gave one back. Each would carry the SQL of
+the statements it keeps, whatever it has read and not yet handed over, and the
+key a cancel is sent with. They are shown without those. `sys:log/2` is the
+exception: `sys:get_status/1` also returns the raw messages it logged, which the
+pool never formats, so do not turn it on for a pool holding real data.
 
 **A private key never comes back in an error.** `ssl` refuses an option by
 repeating it, so a PEM string put where `key` wants DER would come back in

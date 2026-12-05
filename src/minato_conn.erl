@@ -1509,8 +1509,10 @@ forget(#conn{statements = Statements} = Conn, Sql) ->
 %% buffer and the messages not yet read are rows, and the key is the secret a
 %% cancel is sent with. A password is sealed already; this is defence in depth.
 -spec scrubbed(dynamic()) -> dynamic().
-scrubbed(#conn{} = Conn) ->
-    Conn#conn{buffer = ~"", pending = [], statements = #{}, key = undefined};
+scrubbed(#conn{opts = Opts} = Conn) ->
+    Conn#conn{
+        buffer = ~"", pending = [], statements = #{}, key = undefined, opts = scrubbed(Opts)
+    };
 scrubbed([Head | Tail]) ->
     [scrubbed(Head) | scrubbed(Tail)];
 scrubbed(Tuple) when is_tuple(Tuple) ->

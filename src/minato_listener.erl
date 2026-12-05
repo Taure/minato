@@ -175,9 +175,6 @@ stop(Name) ->
 
 -doc false.
 -spec format_status(gen_server:format_status()) -> gen_server:format_status().
-%% A connection, in the state, a message or the `sys` log, keeps the SQL of its
-%% statements and whatever it has read, so each is emptied of those, and the
-%% options lose their already sealed password.
 format_status(Status) ->
     minato_conn:scrubbed(Status).
 

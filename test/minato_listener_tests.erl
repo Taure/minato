@@ -340,7 +340,7 @@ the_cancel_key_is_not_in_the_status_test_() ->
         ?assertNotEqual(nomatch, string:find(Printed, "server_version"))
     end).
 
-a_status_with_no_state_is_scrubbed_too_test() ->
+a_status_with_no_state_is_kept_test() ->
     Formatted = minato_listener:format_status(#{message => {connection, kept}}),
     ?assertEqual(#{message => {connection, kept}}, Formatted).
 

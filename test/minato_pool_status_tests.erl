@@ -45,17 +45,18 @@ a_connection_given_back_shows_no_statement_and_no_cancel_key_test_() ->
             ?assertEqual(nomatch, string:find(Status, "{4242,777}")),
             ?assertEqual(nomatch, string:find(Status, "password")),
             ?assertNotEqual(nomatch, string:find(Status, "server_version")),
-            #{message := {checkin, _Self, Scrubbed}} =
-                minato_pool:format_status(#{message => {checkin, self(), Kept}}),
-            ?assertEqual({0, 64}, statements(Scrubbed))
+            Message = lists:flatten(
+                io_lib:format("~p", [
+                    minato_pool:format_status(#{message => {checkin, self(), Kept}})
+                ])
+            ),
+            ?assertEqual(nomatch, string:find(Message, "kept-statement")),
+            ?assertNotEqual(nomatch, string:find(Message, "server_version"))
         after
             ok = minato:stop_pool(?POOL),
             minato_backend_server:stop(Server)
         end
     end}.
-
-statements(Conn) ->
-    minato_conn:statements(Conn).
 
 script() ->
     [?READY | lists:duplicate(8, {reply, {minato_pool_growth_tests, answered}})].
