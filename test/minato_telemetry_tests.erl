@@ -101,5 +101,39 @@ values_are_kept_when_asked_for_test_() ->
             ]
         end}.
 
+-define(REFUSED, #{
+    severity => ~"ERROR",
+    severity_non_localised => ~"ERROR",
+    code => ~"23505",
+    message => <<"duplicate key value violates unique constraint \"users_email_key\"">>,
+    detail => <<"Key (email)=(", ?SECRET/binary, ") already exists.">>,
+    hint => ?SECRET,
+    where => ?SECRET,
+    internal_query => ?SECRET,
+    position => ~"8",
+    internal_position => ~"3",
+    schema => ~"public",
+    table => ~"users",
+    column => ~"email",
+    data_type => ~"text",
+    constraint => ~"users_email_key",
+    file => ~"nbtinsert.c",
+    line => ~"666",
+    routine => ~"_bt_check_unique"
+}).
+
+a_server_error_is_handed_back_without_what_quotes_a_value_test() ->
+    ?assertEqual(
+        {pgsql_error, (maps:without([detail, hint, where, internal_query], ?REFUSED))#{
+            message => ~"redacted"
+        }},
+        minato_telemetry:server_error(?REFUSED)
+    ).
+
+a_server_error_is_handed_back_whole_when_values_are_asked_for_test_() ->
+    {setup, fun() -> application:set_env(minato, log_values, true) end,
+        fun(_) -> application:unset_env(minato, log_values) end,
+        ?_assertEqual({pgsql_error, ?REFUSED}, minato_telemetry:server_error(?REFUSED))}.
+
 values_are_off_unless_asked_for_test() ->
     ?assertNot(minato_telemetry:values()).

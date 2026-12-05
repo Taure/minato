@@ -1065,6 +1065,10 @@ time. It is a message like any other and the layer above decides what to do with
 it, because a connection that quietly swallowed `SET TIME ZONE` taking effect
 would be hiding the one thing the message exists to announce.
 
+An `ErrorResponse` read this way is `{error_response, Fields}` with every field
+the server sent, values and all. `m:minato_query` narrows it before a caller
+sees it; a caller reading the protocol itself is holding the raw message.
+
 A pooled connection read this way goes back with `minato_pool:checkin/2` only
 once its last `ReadyForQuery` has been read, and is otherwise discarded with
 `minato_pool:discard/2`.
@@ -1893,7 +1897,7 @@ reraise(Class, Reason, Stacktrace) ->
 authenticate(Conn, State, Asked) ->
     case awaited(Conn) of
         {ok, {error_response, Fields}, Read} ->
-            closing(Read, {pgsql_error, Fields});
+            closing(Read, minato_telemetry:server_error(Fields));
         {ok, {notice_response, _Fields}, Read} ->
             authenticate(Read, State, Asked);
         {ok, Message, Read} ->
@@ -1928,7 +1932,7 @@ settle(Conn) ->
         {ok, {ready_for_query, _Status}, Read} ->
             {ok, Read#conn{opening = infinity}};
         {ok, {error_response, Fields}, Read} ->
-            closing(Read, {pgsql_error, Fields});
+            closing(Read, minato_telemetry:server_error(Fields));
         {ok, Message, Read} ->
             ok = close(Read),
             bad(Message, unexpected_during_startup, undefined);

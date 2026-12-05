@@ -175,9 +175,8 @@ nothing_the_caller_passed_is_in_a_span(_Config) ->
     Needle = ~"a-value-nobody-else-wrote",
     {_Request, Spans} = traced(fun() ->
         {ok, #{rows := [{Needle}]}} = minato:query(?POOL, ~"SELECT $1::text", [Needle]),
-        {error, {pgsql_error, #{code := ~"22P02", message := <<Quoted/binary>>}}} =
+        {error, {pgsql_error, #{code := ~"22P02"}}} =
             minato:query(?POOL, ~"SELECT $1::text::int4", [Needle]),
-        ?assertNotEqual(nomatch, binary:match(Quoted, Needle)),
         ?assertError({minato_codec, _Report}, minato:query(?POOL, ~"SELECT $1::int4", [Needle]))
     end),
     ?assertEqual(6, length(Spans)),
