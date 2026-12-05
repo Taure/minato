@@ -532,6 +532,33 @@ a_notice_during_startup_is_read_past_test() ->
     ok = minato_conn:close(Conn),
     minato_backend_server:stop(Server).
 
+an_md5_password_is_answered_to_a_tls_server_whose_certificate_was_checked_test() ->
+    ?assertMatch({{ok, _Conn}, [<<"md5", _/binary>>]}, md5_over_tls(#{})).
+
+an_md5_password_is_refused_to_a_tls_server_that_was_not_checked_test_() ->
+    [
+        ?_assertEqual(
+            {{error, {auth_method_refused, md5}}, []},
+            md5_over_tls(#{ssl_options => [{verify, verify_none}]})
+        ),
+        ?_assertMatch(
+            {{error, {auth_method_refused, md5}}, []},
+            md5_over_tls(#{
+                ssl_options => [{verify, verify_peer}, {verify_fun, {fun checked_fun/3, []}}]
+            })
+        ),
+        ?_assertMatch(
+            {{ok, _Conn}, [<<"md5", _/binary>>]},
+            md5_over_tls(#{ssl_options => [{verify, verify_none}], auth => [md5]})
+        )
+    ].
+
+a_required_binding_refuses_md5_over_tls_test() ->
+    ?assertEqual(
+        {{error, {channel_binding_required, md5}}, []},
+        md5_over_tls(#{channel_binding => require})
+    ).
+
 a_cleartext_password_is_refused_on_a_plain_socket_test() ->
     {Server, Result} = connects([[authentication_cleartext_password]], #{
         password => ~"pencil"
@@ -1112,6 +1139,24 @@ tls_connects(ServerOpts, Opts) ->
     Port = minato_backend_server:port(Server),
     Tls = #{ssl => true, ssl_options => minato_backend_server:client_tls(Server)},
     {Server, minato_conn:connect(opts(Port, maps:merge(Tls, Opts)))}.
+
+%% A TLS server that asks for MD5, and what the client sent it.
+md5_over_tls(Opts) ->
+    {ok, _Started} = application:ensure_all_started(ssl),
+    Server = minato_backend_server:start(
+        [[{authentication_md5_password, ~"salt"}], ?READY], #{tls => true}
+    ),
+    Tls = #{
+        ssl => true, ssl_options => minato_backend_server:client_tls(Server), password => ~"pencil"
+    },
+    Result = minato_conn:connect(opts(minato_backend_server:port(Server), maps:merge(Tls, Opts))),
+    _ = [minato_conn:close(Conn) || {ok, Conn} <- [Result]],
+    Sent = [Digest || {password_message, Digest} <- minato_backend_server:received(Server)],
+    minato_backend_server:stop(Server),
+    {Result, Sent}.
+
+checked_fun(_Certificate, _Event, State) ->
+    {valid, State}.
 
 timed(Fun) ->
     Started = erlang:monotonic_time(millisecond),
