@@ -123,7 +123,7 @@ connection's `timeout` unless `socket_options` says otherwise.
     code_change/3,
     format_status/1
 ]).
--export([limit/1, options/0, rested/2]).
+-export([limit/1, options/0, rested/2, stale/4]).
 
 -include_lib("kernel/include/logger.hrl").
 
@@ -931,17 +931,16 @@ does not become one failed statement per pooled connection.
 lendable(#state{idle = []} = State) ->
     {none, State};
 lendable(#state{idle = Idle} = State) ->
-    Cutoff = erlang:monotonic_time(microsecond) - ?RESTED_MICROSECONDS,
-    {{Conn, _Since, Expected}, Rest} = rested(Idle, Cutoff),
+    {{Conn, _Since, Expected}, Rest} = rested(Idle, erlang:monotonic_time(microsecond)),
     {ok, Conn, Expected, State#state{idle = Rest}}.
 
 -doc false.
 %% Exported for its tests. Which of the idle connections, newest first, to lend
-%% when those given back after `Cutoff` are still being reset: the newest that
-%% is not, or else the oldest. The rest keep their order.
+%% at `Now`, when those given back in the last 2 ms are still being reset: the
+%% newest that is not, or else the oldest. The rest keep their order.
 -spec rested([idle(), ...], integer()) -> {idle(), [idle()]}.
-rested(Idle, Cutoff) ->
-    rested(Idle, Cutoff, []).
+rested(Idle, Now) ->
+    rested(Idle, Now - ?RESTED_MICROSECONDS, []).
 
 -spec rested([idle(), ...], integer(), [idle()]) -> {idle(), [idle()]}.
 rested([{_Conn, Since, _Expected} = Held | Rest], Cutoff, Passed) when Since =< Cutoff ->
@@ -1342,10 +1341,18 @@ swept(#state{max_idle = infinity} = State) ->
 swept(#state{idle = Idle, min_size = Floor} = State) when length(Idle) =< Floor ->
     State;
 swept(#state{idle = Idle, min_size = Floor, max_idle = MaxIdle} = State) ->
-    Now = erlang:monotonic_time(microsecond),
-    {Keep, Stale} = idle_split(oldest_first(Idle, []), Now - MaxIdle * 1000, Floor, [], []),
+    {Keep, Stale} = stale(Idle, erlang:monotonic_time(microsecond), MaxIdle, Floor),
     _ = [closed(State, Conn) || Conn <- Stale],
     State#state{idle = Keep}.
+
+-doc false.
+%% Exported for its tests. The idle connections, newest first, that have been
+%% idle at `Now` for longer than `MaxIdle` milliseconds, oldest first, and above
+%% the `Floor`; and those kept.
+-spec stale([idle()], integer(), non_neg_integer(), non_neg_integer()) ->
+    {[idle()], [minato_conn:conn()]}.
+stale(Idle, Now, MaxIdle, Floor) ->
+    idle_split(oldest_first(Idle, []), Now - MaxIdle * 1000, Floor, [], []).
 
 -spec oldest_first([idle()], [idle()]) -> [idle()].
 oldest_first([], Reversed) ->
