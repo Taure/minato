@@ -51,7 +51,8 @@ Skips when no TLS server answers.
     on_windows_an_idle_session_closes_once_the_server_has/1,
     on_windows_closing_a_busy_session_waits_a_second_at_most/1,
     a_deadline_cancels_a_statement_over_tls/1,
-    a_discarded_busy_connection_does_not_stall_checkouts/1
+    a_discarded_busy_connection_does_not_stall_checkouts/1,
+    an_option_ssl_refuses_comes_back_by_name/1
 ]).
 
 -define(TIMEOUT, 15000).
@@ -92,7 +93,8 @@ all() ->
         on_windows_an_idle_session_closes_once_the_server_has,
         on_windows_closing_a_busy_session_waits_a_second_at_most,
         a_deadline_cancels_a_statement_over_tls,
-        a_discarded_busy_connection_does_not_stall_checkouts
+        a_discarded_busy_connection_does_not_stall_checkouts,
+        an_option_ssl_refuses_comes_back_by_name
     ].
 
 -spec init_per_suite([{atom(), term()}]) -> [{atom(), term()}] | {skip, term()}.
@@ -185,6 +187,17 @@ tls_module(Module) ->
         socket,
         prim_socket
     ]).
+
+%% `m:ssl` answers `{options, {keyfile, Path, {error, enoent}}}`, and for `key`
+%% or `password` what it repeats is the secret.
+-spec an_option_ssl_refuses_comes_back_by_name([{atom(), term()}]) -> ok.
+an_option_ssl_refuses_comes_back_by_name(_Config) ->
+    Options = [{cacerts, cacerts()}, {keyfile, "/no/such/key.pem"}, {password, "PWSECRET"}],
+    Answer = minato_conn:connect((verified())#{ssl_options => Options}),
+    ?assertEqual({error, {tls, {options, {keyfile, enoent}}}}, Answer),
+    Printed = lists:flatten(io_lib:format("~p", [Answer])),
+    ?assertEqual(nomatch, string:find(Printed, "PWSECRET")),
+    ?assertEqual(nomatch, string:find(Printed, "/no/such")).
 
 -spec a_verified_handshake_opens_a_working_session([{atom(), term()}]) -> ok.
 a_verified_handshake_opens_a_working_session(_Config) ->

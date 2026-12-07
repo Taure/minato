@@ -68,16 +68,23 @@ on for security, such as `search_path`, therefore belongs in the connection's
 The reset is sent when the connection comes back and its answer is read by the
 next borrower, as the first thing `checkout/2` does. The pool therefore never
 waits on a socket for it, and a connection that sat idle for longer than a round
-trip costs the borrower nothing extra. Only the reset's own answer is accepted:
-its command tags in order, ending with a value chosen afresh each time the
-connection comes back, then an idle `ReadyForQuery`. A connection on which
-something else answers first, because the last borrower gave it back with
-answers it never read, is closed, and so is one the server refuses the reset on
-and one whose answer does not come back because the server ended it while it
-sat in the pool. The checkout then tries the next connection, up to the pool's
-size and once more, before it returns `{error, {session_reset, Why}}`. A server
-error in `Why` carries only its SQLSTATE `code`, since the rest of it may quote
-what the last borrower ran.
+trip costs the borrower nothing extra. So the pool lends the most recently
+returned connection that came back at least 2 ms ago, and the one that came back
+longest ago if none did, rather than the one just given back: statements run
+back to back, each borrowing on its own, then do not each wait out the last
+one's reset. While they keep coming that fast they are spread over the
+connections returned in the last 2 ms, so those stay open; once they slow down,
+one connection serves them again and `max_idle` closes the rest.
+
+Only the reset's own answer is accepted: its command tags in order, ending with
+a value chosen afresh each time the connection comes back, then an idle
+`ReadyForQuery`. A connection on which something else answers first, because the
+last borrower gave it back with answers it never read, is closed, and so is one
+the server refuses the reset on and one whose answer does not come back because
+the server ended it while it sat in the pool. The checkout then tries the next
+connection, up to the pool's size and once more, before it returns
+`{error, {session_reset, Why}}`. A server error in `Why` carries only its
+SQLSTATE `code`, since the rest of it may quote what the last borrower ran.
 
 A connection driven with `minato_conn:send/2` and `minato_conn:next/2` therefore
 costs a reconnect if it is checked in with answers unread. Discard it instead.
@@ -107,8 +114,16 @@ connection's `timeout` unless `socket_options` says otherwise.
     stop/1,
     stats/1
 ]).
--export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
--export([limit/1]).
+-export([
+    init/1,
+    handle_call/3,
+    handle_cast/2,
+    handle_info/2,
+    terminate/2,
+    code_change/3,
+    format_status/1
+]).
+-export([limit/1, options/0, rested/2, stale/4]).
 
 -include_lib("kernel/include/logger.hrl").
 
@@ -123,6 +138,9 @@ connection's `timeout` unless `socket_options` says otherwise.
 -define(SWEEP_INTERVAL, 5000).
 -define(DEFAULT_CHECKOUT_TIMEOUT, 5000).
 -define(OPTIONS, [connection, disconnected, max_age, max_idle, min_size, size]).
+%% How long a returned connection rests before it is preferred, in microseconds:
+%% time enough for its reset to be answered over a network inside a datacentre.
+-define(RESTED_MICROSECONDS, 2000).
 -define(MINIMUM_BACKOFF, 100).
 -define(MAXIMUM_BACKOFF, 30000).
 -define(RESET,
@@ -202,7 +220,9 @@ returns `{error, {invalid_size, Size}}` or `{error, {invalid_min_size, MinSize}}
 A `min_size` above `size` is lowered to `size`. `max_idle` and `max_age` must be
 `infinity` or a non-negative integer, and `disconnected` `fail` or `wait`, or the
 pool stops the same way with `{invalid_max_idle, _}`, `{invalid_max_age, _}` or
-`{invalid_disconnected, _}`. A `connection` that is missing, not a map, or has no
+`{invalid_disconnected, _}`. A value that is not a number or an atom is not
+repeated in the reason: it is `not_shown`, as in `{invalid_size, not_shown}`.
+A `connection` that is missing, not a map, or has no
 `user` stops it with `invalid_connection`, and options that are not a map with
 `invalid_opts`. A `connection` whose `channel_binding`, `ssl`, `auth`,
 `ssl_options` or `password` is not something minato knows, or whose
@@ -217,9 +237,16 @@ The options are also the pool's child spec under `minato_sup`, and a supervisor
 prints its child specs: in its progress report when the pool starts, when a
 pool declared in the application environment fails to start at boot, each time
 a running pool exits abnormally and is restarted, and in
-`sys:get_status(minato_sup)`. The `password`, when given as a binary or a
-string, and `ssl_options`, which can hold a private key, are therefore put in the
-child spec as funs that return them, which print as `#Fun<...>`. The pool keeps
+`sys:get_status(minato_sup)`. The `password`, whatever it is given as unless it
+is a fun of your own, and `ssl_options`, which can hold a private key, unless
+it is a fun of your own, are therefore put in the child spec as funs that
+return them, which print as `#Fun<...>`. So is anything in `connection` that is
+not one of its options, a `passwd` for one, or that is not a value its option
+takes, `ssl => [{key, Der}]` for one; and anything beside `connection` that is
+not a number or an atom under the name of a pool setting. Options that are not
+a map with a `connection` map, or with a key that is not an atom, are put there
+as one fun. All of these are refused when the pool starts, and a refused child
+is the one a supervisor prints. The pool keeps
 them the same way, so `sys:get_status/1`, a crash report and the processes that
 open connections do not show them either. This keeps them out of logs and
 reports; it is not protection from code running on the node, which can read
@@ -287,7 +314,7 @@ separate because one of them is a problem and the other is the pool working.
 
 -type waiter() :: {gen_server:from(), pid(), reference(), integer() | infinity}.
 
--type idle() :: {minato_conn:conn(), Since :: integer(), [expected()]}.
+-type idle() :: {minato_conn:conn(), SinceMicroseconds :: integer(), [expected()]}.
 
 -type lent() :: {ok, minato_conn:conn(), [expected()], Size :: pos_integer()}.
 
@@ -629,18 +656,32 @@ call(Name, Message, Timeout) ->
 
 -type settings() :: {pos_integer(), non_neg_integer(), timeout(), timeout(), fail | wait}.
 
+-doc false.
+%% The pool's own settings, which `minato_secret` leaves readable in a child spec.
+-spec options() -> [atom()].
+options() ->
+    ?OPTIONS -- [connection].
+
 %% Options can come from the environment, so anything reaches here. No reason
 %% carries the options themselves: they hold the password.
 -spec init({name(), dynamic()}) -> {ok, #state{}} | {stop, refused()}.
-init({Name, #{connection := #{user := _} = Connection} = Opts}) ->
+%% A crash report prints the mailbox as it is, without `format_status/1`, and a
+%% connection queued there holds the SQL of its statements and its cancel key.
+%% A sensitive process has no mailbox to print, and cannot be traced.
+init({Name, Opts}) ->
+    _ = process_flag(sensitive, true),
+    starting(Name, minato_secret:opened(Opts)).
+
+-spec starting(name(), dynamic()) -> {ok, #state{}} | {stop, refused()}.
+starting(Name, #{connection := #{user := _} = Connection} = Opts) ->
     case {checked(Opts), minato_conn:validate(Connection)} of
         {{ok, Settings}, ok} -> started(Name, Connection, Settings);
         {{refused, Reason}, _Connection} -> {stop, Reason};
         {_Settings, {error, Reason}} -> {stop, Reason}
     end;
-init({_Name, Opts}) when is_map(Opts) ->
+starting(_Name, Opts) when is_map(Opts) ->
     {stop, invalid_connection};
-init({_Name, _Opts}) ->
+starting(_Name, _Opts) ->
     {stop, invalid_opts}.
 
 -spec checked(opts()) -> {ok, settings()} | {refused, refused()}.
@@ -662,18 +703,25 @@ settings(Opts) ->
     },
     case Settings of
         {Size, _, _, _, _} when not is_integer(Size); Size < 1 ->
-            {refused, {invalid_size, Size}};
+            {refused, {invalid_size, shown(Size)}};
         {_, MinSize, _, _, _} when not is_integer(MinSize); MinSize < 0 ->
-            {refused, {invalid_min_size, MinSize}};
+            {refused, {invalid_min_size, shown(MinSize)}};
         {_, _, MaxIdle, _, _} when not ?IS_TIMEOUT(MaxIdle) ->
-            {refused, {invalid_max_idle, MaxIdle}};
+            {refused, {invalid_max_idle, shown(MaxIdle)}};
         {_, _, _, MaxAge, _} when not ?IS_TIMEOUT(MaxAge) ->
-            {refused, {invalid_max_age, MaxAge}};
+            {refused, {invalid_max_age, shown(MaxAge)}};
         {_, _, _, _, Disconnected} when Disconnected =/= fail, Disconnected =/= wait ->
-            {refused, {invalid_disconnected, Disconnected}};
+            {refused, {invalid_disconnected, shown(Disconnected)}};
         _Valid ->
             {ok, Settings}
     end.
+
+%% A setting is a number or an atom, and the reason it was refused is printed by
+%% the supervisor. A value of any other kind may be something else put in the
+%% wrong place, so it is not repeated.
+-spec shown(term()) -> term().
+shown(Value) when is_number(Value); is_atom(Value) -> Value;
+shown(_Value) -> not_shown.
 
 -spec started(name(), minato_conn:opts(), settings()) -> {ok, #state{}}.
 started(Name, Connection, {Size, MinSize, MaxIdle, MaxAge, Disconnected}) ->
@@ -706,11 +754,8 @@ unencrypted(_Name, false) ->
 
 -doc false.
 -spec format_status(gen_server:format_status()) -> gen_server:format_status().
-%% The options are already sealed; removing the password is defence in depth.
-format_status(#{state := #state{opts = Opts} = State} = Status) ->
-    Status#{state => State#state{opts = maps:remove(password, Opts)}};
 format_status(Status) ->
-    Status.
+    minato_conn:scrubbed(Status).
 
 -type request() :: {checkout, integer() | infinity} | stats | {give_away, pid(), pid()}.
 
@@ -847,6 +892,15 @@ kind(_Why) -> unnamed.
 down(Reason) when is_atom(Reason) -> Reason;
 down(_Reason) -> crashed.
 
+%% An idle connection is stamped with when it came back, and a version before
+%% this one stamped it in milliseconds rather than microseconds. Either way the
+%% stamps are made now on a code change: a connection then rests and ages from
+%% the upgrade, which costs one `max_idle` at most and reads no unit wrongly.
+-spec code_change(term(), #state{}, term()) -> {ok, #state{}}.
+code_change(_OldVsn, #state{idle = Idle} = State, _Extra) ->
+    Now = erlang:monotonic_time(microsecond),
+    {ok, State#state{idle = [{Conn, Now, Expected} || {Conn, _Since, Expected} <- Idle]}}.
+
 -spec terminate(term(), #state{}) -> ok.
 terminate(_Reason, #state{idle = Idle}) ->
     _ = [minato_conn:close_aside(Conn) || {Conn, _Since, _Expected} <- Idle],
@@ -857,7 +911,16 @@ terminate(_Reason, #state{idle = Idle}) ->
 %%----------------------------------------------------------------------
 
 -doc """
-The most recently returned idle connection.
+The most recently returned idle connection that has rested.
+
+A connection's reset is answered to whoever borrows it next, so one lent the
+moment it came back makes its borrower wait out the reset's round trip. Back to
+back statements from one caller do exactly that. So the most recently returned
+connection that came back at least 2 ms ago is preferred, and if none did,
+the one that has rested longest. The reset is the same either way and is read
+the same way: only which connection waits for it changes. The most recently
+returned is still preferred among those that have rested, so spare connections
+go unused and `max_idle` can close them.
 
 A connection can die while it sits in the pool and nothing announces it. The
 borrower finds out, because it reads the answer to the connection's reset before
@@ -868,8 +931,25 @@ does not become one failed statement per pooled connection.
     {ok, minato_conn:conn(), [expected()], #state{}} | {none, #state{}}.
 lendable(#state{idle = []} = State) ->
     {none, State};
-lendable(#state{idle = [{Conn, _Since, Expected} | Rest]} = State) ->
+lendable(#state{idle = Idle} = State) ->
+    {{Conn, _Since, Expected}, Rest} = rested(Idle, erlang:monotonic_time(microsecond)),
     {ok, Conn, Expected, State#state{idle = Rest}}.
+
+-doc false.
+%% Exported for its tests. Which of the idle connections, newest first, to lend
+%% at `Now`, when those given back in the last 2 ms are still being reset: the
+%% newest that is not, or else the oldest. The rest keep their order.
+-spec rested([idle(), ...], integer()) -> {idle(), [idle()]}.
+rested(Idle, Now) ->
+    rested(Idle, Now - ?RESTED_MICROSECONDS, []).
+
+-spec rested([idle(), ...], integer(), [idle()]) -> {idle(), [idle()]}.
+rested([{_Conn, Since, _Expected} = Held | Rest], Cutoff, Passed) when Since =< Cutoff ->
+    {Held, oldest_first(Passed, Rest)};
+rested([Held], _Cutoff, Passed) ->
+    {Held, oldest_first(Passed, [])};
+rested([Held | Rest], Cutoff, Passed) ->
+    rested(Rest, Cutoff, [Held | Passed]).
 
 -spec lending(#state{}, minato_conn:conn(), [expected()], pid()) -> {reply, term(), #state{}}.
 lending(State, Conn, Expected, Pid) ->
@@ -1050,7 +1130,7 @@ reset_sent(#state{waiting = Waiting} = State, Conn, Expected) ->
                     Lent
             end;
         {empty, _Rest} ->
-            Since = erlang:monotonic_time(millisecond),
+            Since = erlang:monotonic_time(microsecond),
             State#state{idle = [{Conn, Since, Expected} | State#state.idle]}
     end.
 
@@ -1262,10 +1342,18 @@ swept(#state{max_idle = infinity} = State) ->
 swept(#state{idle = Idle, min_size = Floor} = State) when length(Idle) =< Floor ->
     State;
 swept(#state{idle = Idle, min_size = Floor, max_idle = MaxIdle} = State) ->
-    Now = erlang:monotonic_time(millisecond),
-    {Keep, Stale} = idle_split(oldest_first(Idle, []), Now - MaxIdle, Floor, [], []),
+    {Keep, Stale} = stale(Idle, erlang:monotonic_time(microsecond), MaxIdle, Floor),
     _ = [closed(State, Conn) || Conn <- Stale],
     State#state{idle = Keep}.
+
+-doc false.
+%% Exported for its tests. The idle connections, newest first, that have been
+%% idle at `Now` for longer than `MaxIdle` milliseconds, oldest first, and above
+%% the `Floor`; and those kept.
+-spec stale([idle()], integer(), non_neg_integer(), non_neg_integer()) ->
+    {[idle()], [minato_conn:conn()]}.
+stale(Idle, Now, MaxIdle, Floor) ->
+    idle_split(oldest_first(Idle, []), Now - MaxIdle * 1000, Floor, [], []).
 
 -spec oldest_first([idle()], [idle()]) -> [idle()].
 oldest_first([], Reversed) ->

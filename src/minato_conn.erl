@@ -92,6 +92,13 @@ The password is the credential for every future connection too, so handing it to
 whoever is on the wire is worse than failing to connect. `auth => [Method]`
 narrows what is acceptable further, down to SCRAM alone.
 
+An MD5 response is not the password, but it is the password's digest under a
+four byte salt, which whoever is on the wire can crack offline, and a server
+that asks for MD5 is how a client that would have used SCRAM is talked down to
+it. Without TLS minato refuses MD5 with `{error, {auth_method_refused, md5}}`
+unless `auth` lists `md5`, which is how a caller who knows the server only does
+MD5, over a socket nobody else can read, says so.
+
 ## Cancelling
 
 `cancel/1` opens a second connection and sends `CancelRequest` with the
@@ -132,6 +139,7 @@ the server issued is the whole of the authorisation.
     age/1,
     recall/2,
     remember/3,
+    scrubbed/1,
     forget/2,
     claim/1,
     statements/1,
@@ -144,7 +152,7 @@ the server issued is the whole of the authorisation.
     origin/1,
     pooled/2
 ]).
--export([validate/1, in_the_clear/1]).
+-export([validate/1, in_the_clear/1, options/0, shaped/2]).
 
 -define(DEFAULT_HOST, "localhost").
 -define(DEFAULT_PORT, 5432).
@@ -226,7 +234,8 @@ How to reach a server and who to be.
 #{host => inet:socket_address() | inet:hostname(),
   port => inet:port_number(),
   user := binary(),
-  password => binary() | string() | fun(() -> binary() | string()),
+  password => binary() | string() | fun(() -> binary() | string())
+            | {env, string()} | {file, file:filename_all()},
   database => binary(),
   parameters => #{binary() => binary()},
   ssl => boolean(),
@@ -255,6 +264,19 @@ password given as a string, or returned as one by the fun, is converted to a
 binary, and one that is not valid text raises
 `{minato_conn, #{reason := not_text}}` without the password.
 
+`password` may instead say where the password is: `{env, Name}` for an
+environment variable, `{file, Path}` for a file, such as a mounted secret. That
+is the form for `sys.config`, which cannot hold a fun and would otherwise hold
+the password itself. It is read on every connection attempt, so a secret
+rotated where it lives is picked up by the next connection, and a file's one
+trailing newline, `\n` or `\r\n`, is not part of it. One that cannot be read,
+or is empty, raises `{minato_conn, #{reason := {password_unavailable, Where}}}`,
+with `Where` as `{env, Name}` or `{file, Path, Reason}`, naming where it looked
+and never what it found; a pool or listener retries it as a failed connect. A
+variable name is a string without `=`, a path has no null in it, and only a
+regular file is read, through any link to it. Prefer the file: a variable is
+inherited by every program the node starts.
+
 `user`, `database` and everything in `parameters` go into the `StartupMessage`
 as null terminated strings, so none of them may hold a null byte: `connect/1`
 raises `{minato_conn, #{reason := null_byte_in_parameter}}` naming the parameter
@@ -276,8 +298,11 @@ nothing, or that offers SCRAM without `-PLUS`, is refused with
 so is any server on a connection without TLS, where there is nothing to bind
 to. Those are the semantics of `channel_binding=require` in libpq.
 
-`auth` is the list of methods the server may ask for, and it defaults to all
-four. It is what `require_auth` is in libpq, with `scram_sha_256` for
+`auth` is the list of methods the server may ask for. It defaults to all four
+under `ssl => true` with the server's certificate checked, to `scram_sha_256`
+and `none` under TLS with `verify_none` or a `verify_fun`, and to all but `md5`
+without TLS, a Unix socket included.
+It is what `require_auth` is in libpq, with `scram_sha_256` for
 `scram-sha-256`, `md5` for `md5`, `cleartext` for `password` and `none` for
 `none`. A method outside the list is refused with
 `{error, {auth_method_refused, Method}}` before it is answered, so
@@ -329,7 +354,12 @@ connection waits for the server to close first, to at most a second; see
     host => inet:socket_address() | inet:hostname(),
     port => inet:port_number(),
     user := binary(),
-    password => binary() | string() | fun(() -> binary() | string()),
+    password =>
+        binary()
+        | string()
+        | fun(() -> binary() | string())
+        | {env, string()}
+        | {file, file:filename_all()},
     database => binary(),
     parameters => #{binary() => binary()},
     ssl => boolean(),
@@ -456,6 +486,22 @@ opening(Opts) ->
         {error, Reason} -> {error, {socket, Reason}}
     end.
 
+-doc false.
+-spec options() -> [atom()].
+options() ->
+    ?OPTIONS.
+
+-doc false.
+%% Whether a value is one this key takes, asked by `minato_secret` to decide what
+%% a child spec can show: a known key with a value of the wrong shape is one the
+%% pool is about to be refused over, and may be a secret put in the wrong place.
+-spec shaped(term(), term()) -> boolean().
+shaped(Key, Value) when is_atom(Key) ->
+    lists:member(Key, ?OPTIONS) andalso
+        (not lists:member(Key, ?CHECKED) orelse valid(Key, Value, #{}));
+shaped(_Key, _Value) ->
+    false.
+
 -doc """
 Whether every option is one minato has, and those that decide how a connection
 is secured say something it knows.
@@ -470,12 +516,17 @@ asked for are a session the caller believes it has.
 `{local, Path}`, and not a binary; `channel_binding` is `prefer`, `require` or
 `disable`; `ssl` is a boolean;
 `auth` is a list of at least one of `scram_sha_256`, `md5`, `cleartext` and
-`none`; `password` is a binary, a string or a fun that answers one;
+`none`; `password` is a binary, a string, a fun that answers one,
+`{env, Name}` with `Name` a string, or `{file, Path}` with `Path` a string or a
+binary;
 `ssl_options` is a list of options, in which `verify` is `verify_peer` or
 `verify_none`, the handshake is not paused with `{handshake, hello}`, and no
 session is kept for another connection or resumed from one: `reuse_sessions`
-is `false`, `session_tickets` is `disabled`, and there is no `reuse_session`
-or `use_ticket`; and `connect_timeout`, `timeout` and `cancel_timeout` are
+is `false`, `session_tickets` is `disabled`, there is no `reuse_session`
+or `use_ticket`, a `key` or `cert`, given alone or in `certs_keys`, is one
+`m:ssl` can use: a certificate that decodes, and a key that decodes or names an
+algorithm `m:ssl` signs with, and there is no `receiver_spawn_opts` or
+`sender_spawn_opts`; and `connect_timeout`, `timeout` and `cancel_timeout` are
 each a number of milliseconds, an integer that is not negative, or `infinity`.
 
 Anything else answers `{error, {invalid_option, Key}}` for the first key that
@@ -517,13 +568,15 @@ validate([Key | Rest], Opts) ->
 validate([], _Opts) ->
     ok.
 
--spec valid(atom(), term(), opts()) -> boolean().
+-spec valid(atom(), term(), #{atom() => term()}) -> boolean().
 valid(host, {local, Path}, _Opts) ->
     is_binary(Path) orelse is_list(Path);
 valid(host, Address, _Opts) when is_tuple(Address) ->
     inet:is_ip_address(Address);
+valid(host, Name, _Opts) when is_list(Name) ->
+    hostname(Name);
 valid(host, Name, _Opts) ->
-    is_atom(Name) orelse is_list(Name);
+    is_atom(Name);
 valid(channel_binding, Binding, _Opts) ->
     Binding =:= prefer orelse Binding =:= require orelse Binding =:= disable;
 valid(ssl, Wanted, _Opts) ->
@@ -533,13 +586,29 @@ valid(auth, [_ | _] = Methods, _Opts) ->
 valid(auth, _NotMethods, _Opts) ->
     false;
 valid(ssl_options, Options, Opts) ->
-    maps:get(ssl, Opts, false) andalso tls_shaped(minato_secret:revealed(Options));
-valid(password, Password, _Opts) ->
-    is_binary(Password) orelse is_list(Password) orelse is_function(Password, 0);
+    maps:get(ssl, Opts, false) =:= true andalso tls_shaped(minato_secret:revealed(Options));
+valid(password, Sealed, _Opts) ->
+    Password = minato_secret:inner(Sealed),
+    case minato_secret:reference(Password) of
+        not_a_reference ->
+            is_binary(Password) orelse is_function(Password, 0) orelse
+                minato_secret:text(Password);
+        Readable ->
+            Readable
+    end;
 valid(Time, Timeout, _Opts) when
     Time =:= connect_timeout; Time =:= timeout; Time =:= cancel_timeout
 ->
     Timeout =:= infinity orelse (is_integer(Timeout) andalso Timeout >= 0).
+
+%% No hostname has an `@` or a `/` in it, and a connection URL put where the host
+%% goes has both, with the password between them. A host is logged and kept
+%% readable, so one like that is refused, and sealed until it is.
+-spec hostname(term()) -> boolean().
+hostname([Char | _Rest]) when Char =:= $@; Char =:= $/ -> false;
+hostname([Char | Rest]) when is_integer(Char) -> hostname(Rest);
+hostname([]) -> true;
+hostname(_NotText) -> false.
 
 -spec methods(term()) -> boolean().
 methods([Method | Rest]) -> lists:member(Method, all_methods()) andalso methods(Rest);
@@ -561,6 +630,16 @@ tls_shaped([{session_tickets, Tickets} | Rest]) ->
     Tickets =:= disabled andalso tls_shaped(Rest);
 tls_shaped([{Resumes, _Session} | _Rest]) when Resumes =:= reuse_session; Resumes =:= use_ticket ->
     false;
+tls_shaped([{key, Key} | Rest]) ->
+    usable_key(Key) andalso tls_shaped(Rest);
+tls_shaped([{cert, Cert} | Rest]) ->
+    decodes_certs(Cert) andalso tls_shaped(Rest);
+tls_shaped([{certs_keys, Pairs} | Rest]) ->
+    usable_pairs(Pairs) andalso tls_shaped(Rest);
+tls_shaped([{Spawn, _Opts} | _Rest]) when
+    Spawn =:= receiver_spawn_opts; Spawn =:= sender_spawn_opts
+->
+    false;
 tls_shaped([{Name, _Value} | Rest]) when is_atom(Name) ->
     tls_shaped(Rest);
 tls_shaped([Name | Rest]) when is_atom(Name) ->
@@ -569,6 +648,73 @@ tls_shaped([]) ->
     true;
 tls_shaped(_NotOptions) ->
     false.
+
+%% `m:ssl` decodes a key or a certificate only once the connection has started,
+%% and one it cannot use crashes the process doing it, with the key in the crash
+%% report. One that is not even the right shape comes back in the error. Either
+%% way the bytes of a private key reach a log, once per reconnect, so a key `m:ssl`
+%% could not sign with is refused here, by name and without its value, before it
+%% is handed over.
+%%
+%% Decoding is not enough. A PKCS #8 key of an algorithm `m:public_key` has no
+%% record for, x25519 or x448, decodes to the envelope it came in; an engine key
+%% is used for RSA, ECDSA and DSA only; and a `sign_fun` key has to name one of
+%% the groups `m:ssl` sorts keys into. Those lists are `m:ssl`'s, so an algorithm
+%% it adds is refused here until it is added below, which is the safe way round.
+-spec usable_key(term()) -> boolean().
+usable_key({Type, Der}) when
+    is_binary(Der),
+    (Type =:= 'RSAPrivateKey' orelse Type =:= 'DSAPrivateKey' orelse
+        Type =:= 'ECPrivateKey' orelse Type =:= 'PrivateKeyInfo')
+->
+    try public_key:der_decode(Type, Der) of
+        Envelope when is_tuple(Envelope), element(1, Envelope) =:= 'PrivateKeyInfo' -> false;
+        _Key -> true
+    catch
+        _Class:_Reason -> false
+    end;
+usable_key(#{algorithm := Algorithm, engine := _Engine, key_id := _Id}) ->
+    Algorithm =:= rsa orelse Algorithm =:= ecdsa orelse Algorithm =:= dss;
+usable_key(#{algorithm := Algorithm, sign_fun := Sign}) when is_function(Sign) ->
+    lists:member(Algorithm, [eddsa, ecdsa, rsa_pss_pss, rsa, mldsa, slhdsa, dsa]);
+usable_key(_NotAKey) ->
+    false.
+
+-spec decodes_certs(term()) -> boolean().
+decodes_certs(Der) when is_binary(Der) ->
+    decodes_cert(Der);
+decodes_certs([_ | _] = Ders) ->
+    each_decodes(Ders);
+decodes_certs(_NotCerts) ->
+    false.
+
+-spec each_decodes(term()) -> boolean().
+each_decodes([Der | Rest]) -> decodes_cert(Der) andalso each_decodes(Rest);
+each_decodes([]) -> true;
+each_decodes(_Improper) -> false.
+
+-spec decodes_cert(term()) -> boolean().
+decodes_cert(Der) when is_binary(Der) ->
+    try public_key:pkix_decode_cert(Der, otp) of
+        _Cert -> true
+    catch
+        _Class:_Reason -> false
+    end;
+decodes_cert(_NotDer) ->
+    false.
+
+-spec usable_pairs(term()) -> boolean().
+usable_pairs([#{} = Pair | Rest]) -> usable_pair(Pair) andalso usable_pairs(Rest);
+usable_pairs([]) -> true;
+usable_pairs(_NotPairs) -> false.
+
+-spec usable_pair(#{term() => term()}) -> boolean().
+usable_pair(#{key := Key} = Pair) ->
+    usable_key(Key) andalso usable_pair(maps:remove(key, Pair));
+usable_pair(#{cert := Cert} = Pair) ->
+    decodes_certs(Cert) andalso usable_pair(maps:remove(cert, Pair));
+usable_pair(#{}) ->
+    true.
 
 -doc false.
 %% Whether these options send everything unencrypted to another machine without
@@ -946,6 +1092,10 @@ split it into rather than one per row.
 time. It is a message like any other and the layer above decides what to do with
 it, because a connection that quietly swallowed `SET TIME ZONE` taking effect
 would be hiding the one thing the message exists to announce.
+
+An `ErrorResponse` read this way is `{error_response, Fields}` with every field
+the server sent, values and all. `m:minato_query` narrows it before a caller
+sees it; a caller reading the protocol itself is holding the raw message.
 
 A pooled connection read this way goes back with `minato_pool:checkin/2` only
 once its last `ReadyForQuery` has been read, and is otherwise discarded with
@@ -1393,6 +1543,26 @@ under a cached plan looks like.
 forget(#conn{statements = Statements} = Conn, Sql) ->
     Conn#conn{statements = maps:remove(Sql, Statements)}.
 
+-doc false.
+%% For a process's status, which a crash report and `sys:get_status/1` print:
+%% `Term` with every connection in it emptied of what it read and kept, and
+%% every map without its `password`. The statements are keyed by their SQL, the
+%% buffer and the messages not yet read are rows, and the key is the secret a
+%% cancel is sent with. A password is sealed already; this is defence in depth.
+-spec scrubbed(dynamic()) -> dynamic().
+scrubbed(#conn{opts = Opts} = Conn) ->
+    Conn#conn{
+        buffer = ~"", pending = [], statements = #{}, key = undefined, opts = scrubbed(Opts)
+    };
+scrubbed([Head | Tail]) ->
+    [scrubbed(Head) | scrubbed(Tail)];
+scrubbed(Tuple) when is_tuple(Tuple) ->
+    list_to_tuple(scrubbed(tuple_to_list(Tuple)));
+scrubbed(Map) when is_map(Map) ->
+    maps:map(fun(_Key, Value) -> scrubbed(Value) end, maps:remove(password, Map));
+scrubbed(Other) ->
+    Other.
+
 -doc "How many statements this connection is keeping, and how many it may keep.".
 -spec statements(conn()) -> {non_neg_integer(), non_neg_integer()}.
 statements(#conn{statements = Statements, limit = Limit}) ->
@@ -1563,7 +1733,7 @@ answered({ok, accepted, _Rest}, {Transport, Socket} = Plain, Host, Deadline, Opt
     Options = tls_options(Host, Opts),
     case upgraded(Plain, Options, left(Deadline)) of
         {ok, Upgraded} -> named(Upgraded, Plain, server_name(Host), Options);
-        {error, Reason} -> closing(Transport, Socket, {tls, Reason})
+        {error, Reason} -> closing(Transport, Socket, {tls, refused_tls(Reason)})
     end;
 answered({ok, _Refused, _Rest}, {Transport, Socket}, _Host, _Deadline, _Opts) ->
     closing(Transport, Socket, tls_refused);
@@ -1577,10 +1747,37 @@ handle(#conn{plain = {minato_socket, Socket}}) ->
 -spec upgraded(plain_socket(), [ssl:tls_client_option()], timeout()) ->
     {ok, ssl:sslsocket()} | {error, term()}.
 upgraded({_Transport, Socket}, Options, Timeout) ->
-    case ssl:connect(Socket, Options, Timeout) of
+    try ssl:connect(Socket, Options, Timeout) of
         {ok, Upgraded} -> {ok, Upgraded};
         {error, Reason} -> {error, Reason}
+    catch
+        exit:_Crashed -> {error, crashed};
+        _Class:_Raised -> {error, options}
     end.
+
+%% `m:ssl` refuses an option by repeating it, and for `key`, `password` or
+%% `certs_keys` what it repeats is the secret. Only the option's name is kept.
+%% Any other reason is kept only if it is known to hold no option, an alert from
+%% the server or an atom, and otherwise only by the name it starts with.
+%% A crash of the connection process is caught above for the same reason: its
+%% reason holds the arguments of the call that crashed, which are the options.
+%% An option `m:ssl` raises on in the caller is caught with it, so the plain
+%% socket is closed rather than left open, once per retry of a listener.
+-spec refused_tls(term()) -> term().
+refused_tls({options, {Name, _Value, {error, Why}}}) when is_atom(Name), is_atom(Why) ->
+    {options, {Name, Why}};
+refused_tls({options, Refused}) when is_tuple(Refused), is_atom(element(1, Refused)) ->
+    {options, element(1, Refused)};
+refused_tls({options, _Refused}) ->
+    options;
+refused_tls(Reason) when is_atom(Reason) ->
+    Reason;
+refused_tls({tls_alert, {Alert, Description}} = Reason) when is_atom(Alert), is_list(Description) ->
+    Reason;
+refused_tls(Reason) when is_tuple(Reason), tuple_size(Reason) > 0, is_atom(element(1, Reason)) ->
+    element(1, Reason);
+refused_tls(_Reason) ->
+    refused.
 
 -spec new(transport(), socket(), plain_socket(), opts()) -> conn().
 new(Transport, Socket, Plain, Opts) ->
@@ -1627,7 +1824,7 @@ start(#conn{timeout = Timeout} = Unbounded, Opts) ->
     User = maps:get(user, Opts),
     Startup = {startup, startup_parameters(User, Opts)},
     case send(Conn, Startup) of
-        ok -> guarded(Conn, credentials(Conn, User, Opts));
+        ok -> guarded(Conn, User, Opts);
         {error, Reason} -> closing(Conn, Reason)
     end.
 
@@ -1727,10 +1924,12 @@ strengthened(sha384) -> sha384;
 strengthened(sha512) -> sha512;
 strengthened(_Weaker) -> sha256.
 
--spec guarded(conn(), minato_auth:credentials()) -> {ok, conn()} | {error, error()}.
-guarded(Conn, Credentials) ->
+%% The credentials are resolved inside the guard: a password that is not text,
+%% or a fun of the caller's that raises, would otherwise leave the socket open.
+-spec guarded(conn(), binary(), opts()) -> {ok, conn()} | {error, error()}.
+guarded(Conn, User, Opts) ->
     try
-        authenticate(Conn, minato_auth:init(Credentials), false)
+        authenticate(Conn, minato_auth:init(credentials(Conn, User, Opts)), false)
     catch
         Class:Reason:Stacktrace ->
             ok = close(Conn),
@@ -1746,7 +1945,7 @@ reraise(Class, Reason, Stacktrace) ->
 authenticate(Conn, State, Asked) ->
     case awaited(Conn) of
         {ok, {error_response, Fields}, Read} ->
-            closing(Read, {pgsql_error, Fields});
+            closing(Read, minato_telemetry:server_error(Fields));
         {ok, {notice_response, _Fields}, Read} ->
             authenticate(Read, State, Asked);
         {ok, Message, Read} ->
@@ -1781,7 +1980,7 @@ settle(Conn) ->
         {ok, {ready_for_query, _Status}, Read} ->
             {ok, Read#conn{opening = infinity}};
         {ok, {error_response, Fields}, Read} ->
-            closing(Read, {pgsql_error, Fields});
+            closing(Read, minato_telemetry:server_error(Fields));
         {ok, Message, Read} ->
             ok = close(Read),
             bad(Message, unexpected_during_startup, undefined);
@@ -1821,7 +2020,8 @@ permitted(Message, #conn{transport = Transport, binding = Hash, opts = Opts}, As
             {error, cleartext_password_refused};
         Method ->
             Binding = maps:get(channel_binding, Opts, prefer(Transport)),
-            bindable(Method, binds(Message, Hash), Binding, maps:get(auth, Opts, all_methods()))
+            Methods = maps:get(auth, Opts, default_methods(Transport, Opts)),
+            bindable(Method, binds(Message, Hash), Binding, Methods)
     end.
 
 %% Only SCRAM can be bound to the TLS session, and only where the server offers
@@ -1859,6 +2059,28 @@ allowed(Method, Methods) ->
 -spec all_methods() -> [method()].
 all_methods() ->
     [scram_sha_256, md5, cleartext, none].
+
+%% An MD5 response is the password's digest salted with four bytes the server
+%% chose, cheap to crack once seen, and a server that asks for one is how a
+%% client that would have used SCRAM is talked down. On a plain socket it is
+%% given only to a caller who listed it. Under TLS that does not check the
+%% server, whoever is in the middle completes the handshake and asks, so
+%% neither MD5 nor the password itself is given unless listed.
+-spec default_methods(transport(), opts()) -> [method()].
+default_methods(ssl, Opts) ->
+    case checked(minato_secret:revealed(maps:get(ssl_options, Opts, []))) of
+        true -> all_methods();
+        false -> [scram_sha_256, none]
+    end;
+default_methods(_Plain, _Opts) ->
+    [scram_sha_256, cleartext, none].
+
+%% A `verify_fun` may check more than `verify_peer` does or nothing at all, and
+%% minato cannot tell which.
+-spec checked([ssl:tls_client_option()]) -> boolean().
+checked(Options) ->
+    proplists:get_value(verify, Options, verify_peer) =:= verify_peer andalso
+        not proplists:is_defined(verify_fun, Options).
 
 %%----------------------------------------------------------------------
 %% Cancelling

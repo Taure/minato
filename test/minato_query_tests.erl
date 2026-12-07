@@ -124,8 +124,10 @@ a_refused_parse_leaves_the_connection_in_step_test_() ->
         {atom_to_list(Status), fun() ->
             Script = [[refused(~"42601")], [], [], [{ready_for_query, Status}], selected([~"1"])],
             {Server, Conn} = connected(Script),
-            {error, {pgsql_error, #{code := Code}}, Read} = minato_query:cached(Conn, ?SQL, [7]),
+            {error, {pgsql_error, #{code := Code} = Fields}, Read} =
+                minato_query:cached(Conn, ?SQL, [7]),
             ?assertEqual(~"42601", Code),
+            ?assertEqual(#{code => Code, severity => ~"ERROR", message => ~"redacted"}, Fields),
             ?assertEqual(Status, minato_conn:transaction_status(Read)),
             ?assertEqual({0, 64}, minato_conn:statements(Read)),
             ?assertEqual([parse, describe, flush, sync], kinds(asked(Server))),
@@ -145,9 +147,10 @@ a_refused_prepare_is_read_to_its_end_without_another_sync_test_() ->
         {atom_to_list(Status), fun() ->
             Script = [[refused(~"42601")], [], [{ready_for_query, Status}], selected([~"1"])],
             {Server, Conn} = connected(Script),
-            {error, {pgsql_error, #{code := Code}}, Read} =
+            {error, {pgsql_error, #{code := Code} = Fields}, Read} =
                 minato_query:prepare(Conn, ~"mine", ?SQL),
             ?assertEqual(~"42601", Code),
+            ?assertEqual(#{code => Code, severity => ~"ERROR", message => ~"redacted"}, Fields),
             ?assertEqual(Status, minato_conn:transaction_status(Read)),
             ?assertEqual([parse, describe, sync], kinds(asked(Server))),
             ?assertMatch({ok, [#{rows := [{~"1"}]}], _Next}, minato_query:simple(Read, ~"SELECT 1"))
@@ -186,6 +189,25 @@ an_answer_that_does_not_belong_to_a_describe_is_raised_test() ->
 %%----------------------------------------------------------------------
 %% A statement kept for the first time that does not run
 %%----------------------------------------------------------------------
+
+a_refused_statement_is_handed_back_without_the_row_it_quotes_test() ->
+    Refused =
+        {error_response, #{
+            severity => ~"ERROR",
+            code => ~"23505",
+            message => <<"duplicate key value violates unique constraint \"t_k\"">>,
+            detail => ~"Key (k)=(hunter2) already exists.",
+            constraint => ~"t_k"
+        }},
+    {Server, Conn} = connected([[Refused, {ready_for_query, idle}]]),
+    ?assertMatch(
+        {error,
+            {pgsql_error,
+                #{code := ~"23505", constraint := ~"t_k", message := ~"redacted"} = Fields},
+            _Read} when not is_map_key(detail, Fields),
+        minato_query:simple(Conn, ~"INSERT INTO t VALUES ('hunter2')")
+    ),
+    minato_backend_server:stop(Server).
 
 a_first_use_the_server_refuses_to_run_keeps_the_statement_test() ->
     Refused = [[], [], [refused(~"22012")] ++ ?IDLE],
@@ -815,7 +837,9 @@ stale(Code, Status) ->
     [[refused(Code)], [], [{ready_for_query, Status}]].
 
 refused(Code) ->
-    {error_response, #{severity => ~"ERROR", code => Code, message => ~"refused"}}.
+    {error_response, #{
+        severity => ~"ERROR", code => Code, message => ~"refused", detail => ~"quoted"
+    }}.
 
 selected(Row) ->
     [

@@ -316,6 +316,20 @@ restarting_the_sasl_exchange_part_way_through_is_refused_test() ->
         minato_auth:step({authentication_sasl, [~"SCRAM-SHA-256"]}, Started)
     ).
 
+%% A server that has proved it knows the password has no use for it, and one
+%% that proved it with a stolen verifier would be given it.
+a_password_demand_after_a_finished_scram_exchange_is_refused_test() ->
+    {Check, ServerFinal} = exchange_to_final(),
+    {continue, Verified} = minato_auth:step({authentication_sasl_final, ServerFinal}, Check),
+    ?assertError(
+        {minato_auth, #{reason := method_changed_after_exchange}},
+        minato_auth:step({authentication_md5_password, ?SALT}, Verified)
+    ),
+    ?assertError(
+        {minato_auth, #{reason := method_changed_after_exchange}},
+        minato_auth:step(authentication_cleartext_password, Verified)
+    ).
+
 a_refused_server_signature_leaves_the_exchange_unfinished_test() ->
     {Check, _ServerFinal} = exchange_to_final(),
     Forged = <<"v=", (base64:encode(crypto:strong_rand_bytes(32)))/binary>>,

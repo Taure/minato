@@ -175,17 +175,23 @@ stop(Name) ->
 
 -doc false.
 -spec format_status(gen_server:format_status()) -> gen_server:format_status().
-%% The options are already sealed; removing the password is defence in depth.
-format_status(#{state := #state{opts = Opts} = State} = Status) ->
-    Status#{state => State#state{opts = maps:remove(password, Opts)}};
 format_status(Status) ->
-    Status.
+    minato_conn:scrubbed(Status).
 
 %% Options can come from the environment, so anything reaches here. The reason
 %% never carries the options: they hold the password.
 -spec init({name(), dynamic()}) ->
     {ok, #state{}} | {stop, invalid_connection | {invalid_option, atom()}}.
-init({Name, #{connection := #{user := _} = Connection} = Opts}) ->
+%% A crash report prints the mailbox as it is, without `format_status/1`, and a
+%% connection queued there holds the SQL of its statements and its cancel key.
+%% A sensitive process has no mailbox to print, and cannot be traced.
+init({Name, Opts}) ->
+    _ = process_flag(sensitive, true),
+    starting(Name, minato_secret:opened(Opts)).
+
+-spec starting(name(), dynamic()) ->
+    {ok, #state{}} | {stop, invalid_connection | {invalid_option, atom()}}.
+starting(Name, #{connection := #{user := _} = Connection} = Opts) ->
     Others = lists:sort(maps:keys(maps:remove(connection, Opts))),
     case {Others, minato_conn:validate(Connection)} of
         {[], ok} ->
@@ -198,7 +204,7 @@ init({Name, #{connection := #{user := _} = Connection} = Opts}) ->
         {[], {error, Reason}} ->
             {stop, Reason}
     end;
-init({_Name, _Opts}) ->
+starting(_Name, _Opts) ->
     {stop, invalid_connection}.
 
 -type request() ::

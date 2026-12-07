@@ -47,8 +47,8 @@ violated the constraint or the input that would not parse. A parameter that
 would not encode is reported as its type and why, with `redacted` where the
 value was, and a message that could not be read keeps its lengths and counts
 and loses its bytes the same way.
-The caller is still handed the whole server error as the return value; it is
-the event that is narrowed.
+The caller is handed the server error narrowed the same way, with `message`
+kept as `<<"redacted">>` because every error has one; see `server_error/1`.
 
 `log_values => true` in the `minato` application environment puts all of it
 back, for a development node or an incident. Like `log_statements` it is read
@@ -71,7 +71,7 @@ end, undefined).
 """.
 
 -export([span/3, event/2, event/3, statements/0, statements/1]).
--export([values/0, reason/1, frames/1]).
+-export([values/0, reason/1, server_error/1, frames/1]).
 
 -define(NAMING_FIELDS, [
     code,
@@ -84,6 +84,10 @@ end, undefined).
     data_type,
     routine
 ]).
+
+%% A position is an offset into the statement and `file`, `line` and `routine`
+%% are where in the server the error was raised: none of them quotes a value.
+-define(POINTING_FIELDS, [position, internal_position, file, line | ?NAMING_FIELDS]).
 
 -doc "The metadata a caller attaches to an event: atoms to whatever they carry.".
 -type metadata() :: #{atom() => term()}.
@@ -181,6 +185,28 @@ narrowed(Reason) ->
 holds_no_bytes(Data) when is_integer(Data); is_atom(Data) -> true;
 holds_no_bytes(Data) when is_tuple(Data) -> lists:all(fun holds_no_bytes/1, tuple_to_list(Data));
 holds_no_bytes(_Bytes) -> false.
+
+-doc """
+A server error as a caller is handed it: what went wrong and where, without the
+values.
+
+`message` stays, as `<<"redacted">>`, because every error has one and a caller
+may match on it being there; `detail`, `hint`, `where` and `internal_query` go,
+and the fields that name things or point at the statement stay. With
+`log_values` on the error is returned as the server sent it.
+
+```erlang
+1> minato_telemetry:server_error(#{code => ~"23505", message => ~"duplicate key value violates unique constraint \"users_email_key\"", detail => ~"Key (email)=(a@b.se) already exists.", constraint => ~"users_email_key"}).
+{pgsql_error,#{code => <<"23505">>,message => <<"redacted">>,
+               constraint => <<"users_email_key">>}}
+```
+""".
+-spec server_error(minato_protocol:fields()) -> {pgsql_error, minato_protocol:fields()}.
+server_error(Fields) ->
+    case values() of
+        true -> {pgsql_error, Fields};
+        false -> {pgsql_error, (maps:with(?POINTING_FIELDS, Fields))#{message => ~"redacted"}}
+    end.
 
 -doc """
 A stacktrace as an event may carry it: where, without the arguments.

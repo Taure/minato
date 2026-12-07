@@ -16,6 +16,7 @@ messages the server received and require the password not to be among them.
 """.
 
 -include_lib("eunit/include/eunit.hrl").
+-include_lib("public_key/include/public_key.hrl").
 
 -export([log/2, exception/4]).
 
@@ -183,6 +184,125 @@ tls_options_without_tls_are_refused_test_() ->
             )
         ].
 
+%% `m:ssl` would crash on these, or repeat them in its error, once per
+%% reconnect, and a key is the secret.
+a_key_or_certificate_that_does_not_decode_is_refused_test_() ->
+    [
+        ?_assertEqual({error, {invalid_option, ssl_options}}, minato_conn:validate(tls(Options)))
+     || Options <- [
+            [{key, ~"-----BEGIN PRIVATE KEY-----KEYSECRET"}],
+            [{key, {'RSAPrivateKey', ~"KEYSECRET"}}],
+            [{key, {'PrivateKeyInfo', ~"KEYSECRET"}}],
+            [{key, {not_a_type, ec_der()}}],
+            [{key, {'PrivateKeyInfo', x25519_der()}}],
+            [
+                {key, #{
+                    algorithm => eddsa, engine => engine, key_id => "k", password => ~"KEYSECRET"
+                }}
+            ],
+            [{key, #{algorithm => rsa, engine => engine}}],
+            [{key, #{algorithm => bogus, sign_fun => fun() -> ok end}}],
+            [{key, #{algorithm => rsa, other => ~"KEYSECRET"}}],
+            [{cert, ~"not a certificate"}],
+            [{cert, []}],
+            [{cert, ending_in(cert_der(), ~"not a list")}],
+            [{certs_keys, [#{key => ~"KEYSECRET"}]}],
+            [{certs_keys, [#{cert => ~"not a certificate", key => {'ECPrivateKey', ec_der()}}]}],
+            [{certs_keys, [not_a_map]}],
+            [{certs_keys, ending_in(#{}, #{key => ~"KEYSECRET"})}],
+            [{certs_keys, not_a_list}],
+            [{cert, unusable_cert_der()}],
+            [{receiver_spawn_opts, [{bogus, 1}]}],
+            [{sender_spawn_opts, []}]
+        ]
+    ].
+
+a_key_that_decodes_is_accepted_test_() ->
+    [
+        ?_assertEqual(ok, minato_conn:validate(tls(Options)))
+     || Options <- [
+            [{key, {'ECPrivateKey', ec_der()}}],
+            [{certs_keys, [#{key => {'ECPrivateKey', ec_der()}, certfile => "client.crt"}]}],
+            [{key, #{algorithm => rsa, sign_fun => fun() -> ok end}}],
+            [{key, #{algorithm => rsa, engine => engine, key_id => "pkcs11:id=1"}}],
+            [{cert, cert_der()}],
+            [{cert, [cert_der(), cert_der()]}],
+            [{certs_keys, [#{cert => cert_der(), key => {'ECPrivateKey', ec_der()}}]}]
+        ]
+    ].
+
+%% What `m:ssl` repeats when it refuses an option is the option, and a password
+%% given in the wrong form is the password.
+an_option_ssl_refuses_comes_back_by_name_only_test() ->
+    Server = minato_backend_server:start([], #{tls => true}),
+    try
+        Answer = minato_conn:connect(#{
+            user => ~"minato",
+            host => "localhost",
+            port => minato_backend_server:port(Server),
+            ssl => true,
+            ssl_options => ending_in(wrong_password(), minato_backend_server:client_tls(Server))
+        }),
+        ?assertEqual({error, {tls, {options, password}}}, Answer)
+    after
+        minato_backend_server:stop(Server)
+    end.
+
+%% `m:ssl` raises on some options in the process that asked, rather than
+%% refusing them, and the plain socket has to be closed all the same.
+an_option_ssl_raises_on_leaves_no_socket_open_test() ->
+    Server = minato_backend_server:start([], #{tls => true}),
+    try
+        Before = socket:which_sockets(self()),
+        Answer = minato_conn:connect(#{
+            user => ~"minato",
+            host => "localhost",
+            port => minato_backend_server:port(Server),
+            ssl => true,
+            ssl_options => ending_in({versions, bogus}, minato_backend_server:client_tls(Server))
+        }),
+        ?assertEqual({error, {tls, options}}, Answer),
+        ?assertEqual(Before, socket:which_sockets(self()))
+    after
+        minato_backend_server:stop(Server)
+    end.
+
+tls(Options) ->
+    #{user => ~"minato", ssl => true, ssl_options => [{verify, verify_peer} | Options]}.
+
+%% `m:ssl` takes a password as a string or a fun, and repeats anything else.
+%% A certificate `public_key` decodes as it was written but not as `m:ssl` reads
+%% it: its basic constraints are not a valid extension value.
+unusable_cert_der() ->
+    #'Certificate'{tbsCertificate = Tbs} =
+        Cert = public_key:pkix_decode_cert(cert_der(), plain),
+    Extensions = [
+        case Extension of
+            #'Extension'{extnID = ?'id-ce-basicConstraints'} ->
+                Extension#'Extension'{extnValue = <<4, 1, 0>>};
+            _Other ->
+                Extension
+        end
+     || Extension <- Tbs#'TBSCertificate'.extensions
+    ],
+    Unusable = Cert#'Certificate'{tbsCertificate = Tbs#'TBSCertificate'{extensions = Extensions}},
+    public_key:pkix_encode('Certificate', Unusable, plain).
+
+-spec wrong_password() -> dynamic().
+wrong_password() ->
+    {password, {"PWSECRET"}}.
+
+ec_der() ->
+    public_key:der_encode('ECPrivateKey', public_key:generate_key({namedCurve, secp256r1})).
+
+cert_der() ->
+    #{cert := Der} = public_key:pkix_test_root_cert("minato client", []),
+    Der.
+
+%% A PKCS #8 x25519 key, which `m:public_key` decodes to the envelope it came in.
+x25519_der() ->
+    <<48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 110, 4, 34, 4, 32, 0:256>>.
+
 a_value_that_cannot_be_read_does_not_hide_an_option_that_is_wrong_test() ->
     ?assertError(
         {minato_conn, #{message := options, reason := {invalid_option, channel_binding}}},
@@ -222,6 +342,18 @@ unknown_options() ->
         {ssl_options, ending_in({verify, verify_peer}, cacerts)},
         {password, 42},
         {password, undefined},
+        {password, {env, ""}},
+        {password, {env, 42}},
+        {password, {env, ~"MINATO_PASSWORD"}},
+        {password, {env, "PG=PASS"}},
+        {password, {env, "PG\0PASS"}},
+        {password, {env, ["PG", ~"PASS"]}},
+        {password, {file, ~"/run/\0secrets"}},
+        {password, {file, minato}},
+        {password, {file, ""}},
+        {password, {file, ~""}},
+        {password, {file, 42}},
+        {password, {vault, "db"}},
         {host, ~"db.example.invalid"},
         {host, 5432},
         {host, {127, 0, 1}},
@@ -412,6 +544,51 @@ a_notice_during_startup_is_read_past_test() ->
     ok = minato_conn:close(Conn),
     minato_backend_server:stop(Server).
 
+an_md5_password_is_answered_to_a_tls_server_whose_certificate_was_checked_test() ->
+    ?assertMatch({{ok, _Conn}, [<<"md5", _/binary>>]}, md5_over_tls(#{})).
+
+an_md5_password_is_refused_to_a_tls_server_that_was_not_checked_test_() ->
+    [
+        ?_assertEqual(
+            {{error, {auth_method_refused, md5}}, []},
+            md5_over_tls(#{ssl_options => [{verify, verify_none}]})
+        ),
+        ?_assertMatch(
+            {{error, {auth_method_refused, md5}}, []},
+            md5_over_tls(#{
+                ssl_options => [{verify, verify_peer}, {verify_fun, {fun checked_fun/3, []}}]
+            })
+        ),
+        ?_assertMatch(
+            {{ok, _Conn}, [<<"md5", _/binary>>]},
+            md5_over_tls(#{ssl_options => [{verify, verify_none}], auth => [md5]})
+        )
+    ].
+
+a_required_binding_refuses_md5_over_tls_test() ->
+    ?assertEqual(
+        {{error, {channel_binding_required, md5}}, []},
+        md5_over_tls(#{channel_binding => require})
+    ).
+
+a_scrubbed_connection_keeps_no_statement_and_no_cancel_key_test() ->
+    {Server, {ok, Opened}} = connects([?READY], #{}),
+    Conn = minato_conn:remember(Opened, ~"SELECT 'kept-statement'", statement),
+    Printed = fun(Term) -> lists:flatten(io_lib:format("~p", [Term])) end,
+    ?assertNotEqual(nomatch, string:find(Printed(Conn), "kept-statement")),
+    ?assertNotEqual(nomatch, string:find(Printed(Conn), "{4242,777}")),
+    [{held, #{conn := Held}}] = minato_conn:scrubbed([{held, #{conn => Conn}}]),
+    Scrubbed = Printed(Held),
+    ?assertEqual(nomatch, string:find(Scrubbed, "kept-statement")),
+    ?assertEqual(nomatch, string:find(Scrubbed, "{4242,777}")),
+    ?assertEqual({0, 64}, minato_conn:statements(Held)),
+    ?assertEqual(
+        [#{user => ~"minato"}], minato_conn:scrubbed([#{user => ~"minato", password => ~"pencil"}])
+    ),
+    ?assertEqual(#{~"server_version" => ~"17.4"}, minato_conn:parameters(Held)),
+    ok = minato_conn:close(Conn),
+    minato_backend_server:stop(Server).
+
 a_cleartext_password_is_refused_on_a_plain_socket_test() ->
     {Server, Result} = connects([[authentication_cleartext_password]], #{
         password => ~"pencil"
@@ -420,9 +597,17 @@ a_cleartext_password_is_refused_on_a_plain_socket_test() ->
     ?assertMatch([{startup, _Parameters}, terminate], minato_backend_server:received(Server)),
     minato_backend_server:stop(Server).
 
-an_md5_password_is_answered_test() ->
+an_md5_password_is_refused_on_a_plain_socket_test() ->
+    {Server, Result} = connects([[{authentication_md5_password, ~"salt"}]], #{
+        password => ~"pencil"
+    }),
+    ?assertEqual({error, {auth_method_refused, md5}}, Result),
+    ?assertMatch([{startup, _Parameters}, terminate], minato_backend_server:received(Server)),
+    minato_backend_server:stop(Server).
+
+an_md5_password_is_answered_on_a_plain_socket_when_auth_lists_it_test() ->
     Script = [[{authentication_md5_password, ~"salt"}], ?READY],
-    {Server, {ok, Conn}} = connects(Script, #{password => ~"pencil"}),
+    {Server, {ok, Conn}} = connects(Script, #{password => ~"pencil", auth => [md5]}),
     ok = minato_conn:close(Conn),
     ?assertMatch(
         [{startup, _Parameters}, {password_message, _Digest} | _],
@@ -432,18 +617,61 @@ an_md5_password_is_answered_test() ->
 
 a_password_given_as_a_string_is_answered_as_its_binary_test() ->
     Script = [[{authentication_md5_password, ~"salt"}], ?READY],
-    {Text, {ok, AsText}} = connects(Script, #{password => "pencil"}),
-    {Binary, {ok, AsBinary}} = connects(Script, #{password => ~"pencil"}),
+    {Text, {ok, AsText}} = connects(Script, #{password => "pencil", auth => [md5]}),
+    {Binary, {ok, AsBinary}} = connects(Script, #{password => ~"pencil", auth => [md5]}),
     ok = minato_conn:close(AsText),
     ok = minato_conn:close(AsBinary),
     ?assertEqual(digest(Binary), digest(Text)),
     minato_backend_server:stop(Text),
     minato_backend_server:stop(Binary).
 
+%% `sys.config` cannot hold a fun, so it names where the password is.
+a_password_named_by_where_it_is_is_answered_as_the_password_test_() ->
+    {setup,
+        fun() ->
+            Path = filename:join(
+                filename:basedir(user_cache, "minato"), "minato_conn_tests.password"
+            ),
+            ok = filelib:ensure_dir(Path),
+            ok = file:write_file(Path, ~"pencil\n"),
+            true = os:putenv("MINATO_CONN_TESTS_PASSWORD", "pencil"),
+            Path
+        end,
+        fun(Path) ->
+            true = os:unsetenv("MINATO_CONN_TESTS_PASSWORD"),
+            file:delete(Path)
+        end,
+        fun(Path) ->
+            [
+                ?_assertEqual(digested(~"pencil"), digested({env, "MINATO_CONN_TESTS_PASSWORD"})),
+                ?_assertEqual(digested(~"pencil"), digested({file, Path}))
+            ]
+        end}.
+
+a_password_that_cannot_be_read_is_a_failed_connect_naming_where_it_looked_test() ->
+    true = os:unsetenv("MINATO_CONN_TESTS_UNSET"),
+    Server = minato_backend_server:start([[{authentication_md5_password, ~"salt"}]]),
+    Opts = opts(minato_backend_server:port(Server), #{
+        password => {env, "MINATO_CONN_TESTS_UNSET"}, auth => [md5]
+    }),
+    ?assertEqual(
+        {error, {minato_conn, {password_unavailable, {env, "MINATO_CONN_TESTS_UNSET"}}}},
+        minato_conn:attempt(Opts)
+    ),
+    minato_backend_server:stop(Server).
+
+digested(Password) ->
+    Script = [[{authentication_md5_password, ~"salt"}], ?READY],
+    {Server, {ok, Conn}} = connects(Script, #{password => Password, auth => [md5]}),
+    ok = minato_conn:close(Conn),
+    Digest = digest(Server),
+    minato_backend_server:stop(Server),
+    Digest.
+
 a_password_fun_answering_a_string_is_answered_as_its_binary_test() ->
     Script = [[{authentication_md5_password, ~"salt"}], ?READY],
-    {Text, {ok, AsText}} = connects(Script, #{password => fun text_password/0}),
-    {Binary, {ok, AsBinary}} = connects(Script, #{password => ~"pencil"}),
+    {Text, {ok, AsText}} = connects(Script, #{password => fun text_password/0, auth => [md5]}),
+    {Binary, {ok, AsBinary}} = connects(Script, #{password => ~"pencil", auth => [md5]}),
     ok = minato_conn:close(AsText),
     ok = minato_conn:close(AsBinary),
     ?assertEqual(digest(Binary), digest(Text)),
@@ -565,9 +793,23 @@ a_server_that_declines_tls_is_refused_test() ->
     minato_backend_server:stop(Server).
 
 an_error_response_during_startup_is_returned_test() ->
-    Refusal = #{code => ~"28P01", message => ~"password authentication failed"},
+    Refusal = #{
+        code => ~"28P01",
+        message => <<"password authentication failed for user \"tenant_acme\"">>,
+        detail => ~"tenant_acme"
+    },
     {Server, Result} = connects([[{error_response, Refusal}]], #{password => ~"wrong"}),
-    ?assertMatch({error, {pgsql_error, #{code := ~"28P01"}}}, Result),
+    ?assertEqual({error, {pgsql_error, #{code => ~"28P01", message => ~"redacted"}}}, Result),
+    minato_backend_server:stop(Server).
+
+an_error_response_after_authentication_is_returned_without_what_it_quotes_test() ->
+    Refusal = #{
+        code => ~"3D000",
+        message => <<"database \"tenant_acme\" does not exist">>,
+        detail => ~"tenant_acme"
+    },
+    {Server, Result} = connects([[authentication_ok, {error_response, Refusal}]], #{}),
+    ?assertEqual({error, {pgsql_error, #{code => ~"3D000", message => ~"redacted"}}}, Result),
     minato_backend_server:stop(Server).
 
 a_message_that_does_not_belong_in_a_startup_raises_test() ->
@@ -984,6 +1226,24 @@ tls_connects(ServerOpts, Opts) ->
     Port = minato_backend_server:port(Server),
     Tls = #{ssl => true, ssl_options => minato_backend_server:client_tls(Server)},
     {Server, minato_conn:connect(opts(Port, maps:merge(Tls, Opts)))}.
+
+%% A TLS server that asks for MD5, and what the client sent it.
+md5_over_tls(Opts) ->
+    {ok, _Started} = application:ensure_all_started(ssl),
+    Server = minato_backend_server:start(
+        [[{authentication_md5_password, ~"salt"}], ?READY], #{tls => true}
+    ),
+    Tls = #{
+        ssl => true, ssl_options => minato_backend_server:client_tls(Server), password => ~"pencil"
+    },
+    Result = minato_conn:connect(opts(minato_backend_server:port(Server), maps:merge(Tls, Opts))),
+    _ = [minato_conn:close(Conn) || {ok, Conn} <- [Result]],
+    Sent = [Digest || {password_message, Digest} <- minato_backend_server:received(Server)],
+    minato_backend_server:stop(Server),
+    {Result, Sent}.
+
+checked_fun(_Certificate, _Event, State) ->
+    {valid, State}.
 
 timed(Fun) ->
     Started = erlang:monotonic_time(millisecond),

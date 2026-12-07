@@ -11,9 +11,9 @@ those you have to ask for.
   channel_binding => require}
 ```
 
-The defaults connect to any PostgreSQL there is, and leave three things open to
-somebody on the path: without `ssl => true` nothing is encrypted and an MD5 or
-SCRAM exchange can be relayed; with it and the default `auth`, whoever holds a
+The defaults connect to any PostgreSQL there is, MD5 without TLS apart, and
+leave three things open to somebody on the path: without `ssl => true` nothing
+is encrypted and a SCRAM exchange can be relayed; with it and the default `auth`, whoever holds a
 certificate the client accepts can ask for the password itself; and
 `channel_binding => prefer` binds only when the server offers to. The three
 options above close all of it, and the sections below say why each is needed.
@@ -101,16 +101,29 @@ mechanism list was stripped in transit.
 
 ## Which authentication methods are acceptable
 
-`auth => [scram_sha_256]` accepts nothing else. The default accepts all four
-that PostgreSQL offers, with one rule that is not configurable: **a cleartext
-password is refused on a plain socket**, always. The password opens every future
-connection too, so handing it to whoever is on the wire is worse than failing to
-connect.
+`auth => [scram_sha_256]` accepts nothing else. Under TLS that checks the
+server's certificate the default accepts all four that PostgreSQL offers. Under
+TLS with `verify_none` or a `verify_fun`, which minato cannot tell from no
+check at all, whoever is in the middle completes the handshake and asks for
+what it likes, so the default is `scram_sha_256` and `none`, and MD5 or the
+password itself is given only when `auth` lists it. On a plain socket two rules
+apply:
+
+- **A cleartext password is refused**, always. The password opens every future
+  connection too, so handing it to whoever is on the wire is worse than failing
+  to connect.
+- **An MD5 response is refused unless `auth` lists `md5`.** It is the password's
+  digest under a four byte salt, which whoever is on the wire can crack offline,
+  and a server that asks for MD5 is how somebody in its place talks a client
+  that would have used SCRAM down to it. A Unix socket counts as plain too,
+  which is the same rule cleartext follows. A server that only does MD5, over a
+  socket nobody else can read, a `local ... md5` line in `pg_hba.conf` among
+  them, is reached with `auth => [md5]`.
 
 The default is permissive because a client cannot know how a server it has not
 met is configured. A deployment does know, and should say so: the server picks
 the method, so a client that accepts all of them will hand an MD5 response, or
-over TLS the password itself, to anything that asks. `auth` is what libpq calls
+the password itself, to anything that asks over TLS. `auth` is what libpq calls
 `require_auth`:
 
 | `auth` | `require_auth` | the server asked for |
@@ -237,6 +250,19 @@ credential that expires while you hold it. Give a named function,
 still works after the module that made it is reloaded, where a closure from a
 module that has been reloaded twice raises `badfun`.
 
+`sys.config` cannot hold a fun, and a password written into it sits in the
+application environment, in the release, and in whatever copied the release.
+Name where the password is instead: `{file, "/run/secrets/db"}` for a mounted
+secret, or `{env, "PGPASSWORD"}` for an environment variable. Either is read on
+every connection attempt, so a rotated secret is picked up by the next
+connection, and one that cannot be read fails the connect naming where minato
+looked, never what it found. Prefer the file: a variable is inherited by every
+program the node starts with `os:cmd/1` or a port, and can be read from
+`/proc/<pid>/environ`. Give the file mode `0400` or `0440`, readable by the
+node's user only. Only a regular file is read, so a FIFO or a device in its
+place fails rather than waits, but a stalled network mount still holds the
+connect while the read waits for it.
+
 ## What reaches a log
 
 **Parameters never do.** Not in a log and not in a telemetry event, unless
@@ -247,11 +273,16 @@ the values themselves: the email address, the token, the amount.
 refused: `detail` holds the row that broke a constraint and `message` the input
 that would not parse. In a query event the error keeps the fields that name
 things, `code`, `constraint`, `table` and the like, and loses those two and the
-rest. A parameter that would not encode is raised with `redacted` where the
-value was, because an uncaught raise is printed by whatever supervises the
-caller. `{minato, [{log_values, true}]}` turns both off, for a development node
-or an incident, and is read per call. The `{error, {pgsql_error, Fields}}` a
-caller is returned is always whole.
+rest. The `{error, {pgsql_error, Fields}}` a caller is returned is narrowed the
+same way, keeping also the fields that point into the statement or the server,
+`position`, `internal_position`, `file` and `line`, with `message` there as
+`<<"redacted">>`: a caller who logs the error, or crashes on a `badmatch` with
+it, would otherwise print the row. Match on `code` and `constraint`, which is
+what they are for. An error of your own, from `RAISE EXCEPTION` in a function,
+is told apart by giving it `USING ERRCODE` or `CONSTRAINT`, not by its text. A parameter that would not encode is raised with `redacted`
+where the value was, because an uncaught raise is printed by whatever
+supervises the caller. `{minato, [{log_values, true}]}` turns all of it off, for
+a development node or an incident, and is read per call.
 
 **Statements only if you ask.** `{minato, [{log_statements, true}]}` puts the SQL
 in query events. It is off by default because a statement is not a secret but
@@ -264,17 +295,58 @@ has its options in its child spec, and OTP's supervisor prints child specs: in
 the progress report at start up, which a node logging at `debug` writes, when a
 pool declared in the environment fails at boot, when a running pool is
 restarted after an abnormal exit, and in `sys:get_status(minato_sup)`. minato
-puts a password given as a binary or a string, and the whole of `ssl_options`,
-which can hold a private key, into the child spec as funs that return them, so
-each of those prints `#Fun<...>` where the secret would be. Pools, listeners
-and connections hold them the same way. The application environment itself
-still holds what `sys.config` gave it.
+puts a password, whatever it is given as unless it is a fun of your own, and
+the whole of `ssl_options`, which can hold a private key, into the child spec as
+funs that return them, so each of those prints `#Fun<...>` where the secret
+would be. Options that are the wrong shape are sealed as well, because they are
+refused at start and a supervisor prints the child it could not start:
+`connection` written as a proplist, as `sys.config` tends to have it, a
+`password` beside `connection` rather than in it, a key spelt wrong, `passwd`,
+a value an option does not take, `ssl => [{key, Der}]`, a key that is not an
+atom, and options that are not a map. Each fails for the reason it always did,
+and a pool setting that is not a number or an atom is not repeated in that
+reason. A password given as a string that is not text is refused when the pool
+starts, and a `host` with an `@` or a `/` in it, which is a connection URL
+rather than a host. Pools, listeners and connections hold them the same way.
+The application environment itself still holds what `sys.config` gave it,
+which is why a password there is better named than written: `{env, Name}` or
+`{file, Path}`.
+
+**A connection in a status is emptied.** A crash report, and the formatted state
+in `sys:get_status/1`, show a pool's or a listener's state and the connections
+in it, idle or in the message that gave one back. Each would carry the SQL of
+the statements it keeps, whatever it has read and not yet handed over, and the
+key a cancel is sent with. They are shown without those. A crash report also
+prints the messages still queued, which nothing formats, so pools and listeners
+are sensitive processes: their mailbox is not printed, and they cannot be
+traced. `sys:log/2` is the exception: `sys:get_status/1` also returns the raw
+messages it logged, which the pool never formats, so do not turn it on for a
+pool holding real data. An exit reason and its stacktrace are printed as they
+are too; no function in a pool or a listener that can fail takes a connection
+as an argument, and a change that made one would have to scrub it.
+
+**A private key never comes back in an error.** `ssl` refuses an option by
+repeating it, so a PEM string put where `key` wants DER would come back in
+`{error, {tls, _}}`, in the `connect_failed` warning and in the telemetry
+event, once per reconnect. A key or certificate that does not decode is
+worse: `ssl` crashes on it, and the crash report holds the options. So a `key`
+or `cert` in `ssl_options`, alone or in `certs_keys`, is checked before anything
+is opened: a certificate has to decode, and a key has to be one `ssl` can sign
+with, which rules out an x25519 or x448 key and an engine or `sign_fun` key of
+an algorithm `ssl` does not use one for. One that is not is
+`{invalid_option, ssl_options}`. An option `ssl` refuses comes back as
+`{tls, {options, Name}}`, or `{tls, {options, {Name, Why}}}` for a file it
+could not read, and a crash of the TLS connection process as `{tls, crashed}`:
+the option's name, never its value.
 
 What `ssl` is handed it is handed as given, and what `ssl` reports is its own.
-On OTP 28 the supervisor of each TLS connection prints the options the
-connection was started with in its progress report, so a node logging at
-`debug` writes an `srp_identity` given in `ssl_options` there. OTP 29 does not
-print them.
+On OTP 28 the supervisor of each TLS connection logs, at `info`, a progress
+report holding the options as given to `ssl`: an inline `key` or `certs_keys`
+key, an engine key's `key_id` and `password`, and an `srp_identity`. A node
+logging at `info` writes the private key there once for each connection
+opened. On OTP 28 give the key as `keyfile`, with its `password`: the report
+then holds only the path, and `ssl` keeps the password as a fun. OTP 29 does
+not print them.
 
 This is hygiene for logs and reports, not a security boundary. Anyone who can
 run code on the node, from a remote shell or otherwise, can still read the

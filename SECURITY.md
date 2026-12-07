@@ -68,9 +68,9 @@ What the defaults leave open, to somebody on the path between the client and
 the server:
 
 - Without `ssl => true` nothing is encrypted: every statement, parameter and
-  row can be read and changed, and an MD5 or SCRAM exchange can be relayed to
-  the real server, which gives the relay a session as that user without the
-  password.
+  row can be read and changed, and a SCRAM exchange can be relayed to the real
+  server, which gives the relay a session as that user without the password.
+  An MD5 request is refused there unless `auth` lists `md5`.
 - With `ssl => true` and the default `auth`, whoever holds a certificate the
   client accepts can ask for the password itself and is given it.
 - `channel_binding` is `prefer` under TLS: it binds when the server offers to,
