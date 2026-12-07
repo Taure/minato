@@ -24,11 +24,16 @@ default.
   cannot relay the authentication exchange and keep the session.
 - **No `prefer` mode.** A server that declines TLS is refused, because
   declining is the one message an attacker on the connection can always send.
-- **Cleartext passwords are refused on a plain socket**, and `auth` takes an
-  allowlist of methods.
+- **No cleartext password on a plain socket, and no MD5 unless `auth` lists
+  it.** `auth` takes an allowlist of methods.
 - **Nothing secret reaches a log.** Parameters are never emitted, passwords are
   never stored on a connection, and statements are logged only when you turn
-  it on.
+  it on. A server error comes back with its code and names but without its
+  message or detail, which can quote a row; `log_values` brings them back.
+- **A password can be named, not written.** `{env, Name}` or `{file, Path}`
+  is read on each connect and never stored.
+- **Pools and listeners are sensitive processes.** They cannot be traced, and
+  a crash report does not print their mailbox.
 
 ## A pool that sizes itself to the load
 

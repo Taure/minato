@@ -12,7 +12,7 @@ Pooled connections, prepared statement cache, transactions with savepoints,
 ## Install
 
 ```erlang
-{deps, [{minato, "~> 1.2"}]}.
+{deps, [{minato, "~> 2.0"}]}.
 ```
 
 ```erlang
@@ -37,7 +37,8 @@ end).
 - **Failed commits are errors.** A `COMMIT` the server turns into a `ROLLBACK`
   returns `{error, transaction_rolled_back}`.
 - **Secure by default.** SCRAM-SHA-256-PLUS under TLS, no `prefer` mode, no
-  parameters or passwords in logs.
+  cleartext password and no MD5 unless asked, and no parameters, passwords or
+  server error text in logs.
 - **A pool that sizes itself.** Grows on demand, shrinks when idle, fails fast
   when the database is gone.
 - **LISTEN/NOTIFY that survives reconnects**, and tells subscribers when they
@@ -68,7 +69,7 @@ tested in CI.
 
 ## Status
 
-1.x: the API is stable and a breaking change costs a major version. It runs in
+2.x: the API is stable and a breaking change costs a major version. It runs in
 production under [kura](https://github.com/Taure/kura),
 [shigoto](https://github.com/Taure/shigoto) and [asobi](https://asobi.dev).
 
