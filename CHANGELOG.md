@@ -2,6 +2,70 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.1] - 2026-12-07
+
+### Documentation
+
+- A short README, with the detail in hexdocs guides (#65)
+
+## [2.0.0] - 2026-12-05
+
+### Upgrading
+
+Two defaults change. Both stop something that ran on 1.3.0.
+
+- **MD5 is not answered unless `auth` lists it.** On a plain socket the
+  default `auth` is `[scram_sha_256, cleartext, none]`, and cleartext is still
+  refused without TLS. Under TLS with `verify_none` or a `verify_fun` it is
+  `[scram_sha_256, none]`. Under TLS that verifies the server nothing changes.
+  A refused method is `{error, {auth_method_refused, Method}}`, and MD5 or
+  cleartext asked for after a finished SCRAM exchange is refused with
+  `method_changed_after_exchange`. A server that only does MD5 needs
+  `auth => [md5]`.
+- **A returned server error no longer carries the values it quotes.**
+  `{error, {pgsql_error, Fields}}` keeps `code`, `constraint`, `table`,
+  `column`, `schema`, `data_type`, `routine`, the severities, `position`,
+  `internal_position`, `file` and `line`. `message` is `~"redacted"`, and
+  `detail`, `hint`, `where` and `internal_query` are gone. Match on `code` and
+  `constraint` instead. `{minato, [{log_values, true}]}` returns errors whole
+  again, read per call.
+
+### Bug Fixes
+
+- *(security)* Refuse MD5 unless asked, and hand back server errors without their values (#71)
+
+## [1.3.0] - 2026-12-05
+
+### Features
+
+- *(secret)* Name where a password is, for sys.config (#70). `password =>
+  {env, Name}` or `{file, Path}` is read on every connection attempt, so a
+  rotated secret is picked up by the next connection.
+
+## [1.2.4] - 2026-12-05
+
+### Bug Fixes
+
+- *(redaction)* Print a pool's and a listener's connections without what they kept (#69)
+
+## [1.2.3] - 2026-12-05
+
+### Performance
+
+- *(pool)* Lend a connection whose reset has had time to be answered (#68)
+
+## [1.2.2] - 2026-12-04
+
+### Bug Fixes
+
+- Seal pool and listener options of any shape before a supervisor prints them (#67)
+
+## [1.2.1] - 2026-12-04
+
+### Bug Fixes
+
+- Keep a TLS private key out of errors, logs and crash reports (#66)
+
 ## [1.2.0] - 2026-11-16
 
 ### Upgrading
