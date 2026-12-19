@@ -82,6 +82,7 @@ query, so they belong with the pool that hands connections out.
     column_name_as_atom => false,
     uuid_format => string,
     datetime_format => datetime,
+    microsecond_columns => [],
     numeric_format => binary
 }).
 
@@ -133,6 +134,7 @@ Decoding options, plus how long the statement may run.
   column_name_as_atom => boolean(),
   uuid_format => string | binary,
   datetime_format => datetime | microseconds,
+  microsecond_columns => [binary()],
   numeric_format => binary | float}
 ```
 
@@ -156,6 +158,7 @@ as soon as it was sent.
     column_name_as_atom => boolean(),
     uuid_format => string | binary,
     datetime_format => datetime | microseconds,
+    microsecond_columns => [binary()],
     numeric_format => binary | float
 }.
 
@@ -530,6 +533,7 @@ decoding(Opts) ->
         column_name_as_atom => maps:get(column_name_as_atom, Opts, false),
         uuid_format => maps:get(uuid_format, Opts, string),
         datetime_format => maps:get(datetime_format, Opts, datetime),
+        microsecond_columns => maps:get(microsecond_columns, Opts, []),
         numeric_format => maps:get(numeric_format, Opts, binary)
     }.
 
@@ -711,6 +715,7 @@ decoder(#statement{decoder = Decoder}, #{
     column_name_as_atom := false,
     uuid_format := string,
     datetime_format := datetime,
+    microsecond_columns := [],
     numeric_format := binary
 }) ->
     Decoder;

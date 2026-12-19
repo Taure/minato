@@ -226,6 +226,31 @@ every_codec_option_reaches_the_codec_test() ->
     ?assertEqual(3.5, Amount),
     ?assert(is_integer(At)).
 
+named_columns_decode_times_in_microseconds_test() ->
+    At = {{2026, 8, 5}, {12, 0, 0}},
+    Fields = [
+        described(~"exact", 1184, binary),
+        described(~"seen", 1184, binary),
+        described(~"clock", 1083, binary),
+        described(~"tags", 1185, binary)
+    ],
+    Columns = [encoded(1184, At), encoded(1184, At), encoded(1083, {1, 2, 3}), encoded(1185, [At])],
+    Micros = 1785931200000000,
+    ?assertEqual(
+        {Micros, At, 3723000000, [Micros]},
+        minato_protocol:row(Fields, Columns, #{microsecond_columns => [~"exact", ~"clock", ~"tags"]})
+    ),
+    ?assertEqual(
+        {Micros, Micros, 3723000000, [Micros]},
+        minato_protocol:row(Fields, Columns, #{
+            datetime_format => microseconds, microsecond_columns => [~"exact"]
+        })
+    ),
+    ?assertEqual(
+        {At, At, {1, 2, 3}, [At]},
+        minato_protocol:row(Fields, Columns, #{microsecond_columns => []})
+    ).
+
 encoded(Oid, Value) ->
     case minato_codec:encode(Oid, Value, binary) of
         null -> error({unexpected_null, Oid});

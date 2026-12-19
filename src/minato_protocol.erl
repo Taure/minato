@@ -129,6 +129,7 @@ them without decoding.
   column_name_as_atom => boolean(),
   uuid_format => string | binary,
   datetime_format => datetime | microseconds,
+  microsecond_columns => [binary()],
   numeric_format => binary | float}
 ```
 
@@ -145,6 +146,13 @@ back under a binary key.
 
 `uuid_format`, `datetime_format` and `numeric_format` are passed through to
 `m:minato_codec` unchanged.
+
+`microsecond_columns` names columns whose `time`, `timestamp` and
+`timestamptz` values decode as `datetime_format => microseconds` does, whatever
+`datetime_format` says for the rest of the row. A caller that types its columns
+asks for exact times on the ones it reads as such, and every other column keeps
+its shape. Names are matched against the row description, so a column of
+another table or an expression with the same name decodes the same way.
 
 ## Messages not modelled
 
@@ -323,6 +331,7 @@ atom for every tag PostgreSQL has and a binary for one it does not.
     column_name_as_atom => boolean(),
     uuid_format => string | binary,
     datetime_format => datetime | microseconds,
+    microsecond_columns => [binary()],
     numeric_format => binary | float
 }.
 
@@ -526,10 +535,15 @@ cost for a caller decoding a single row.
 -spec decoder([field()], opts()) -> decoder().
 decoder(Fields, Opts) ->
     CodecOpts = codec_opts(Opts),
+    Exact = CodecOpts#{datetime_format => microseconds},
+    Named = maps:get(microsecond_columns, Opts, []),
     Atoms = maps:get(column_name_as_atom, Opts, false),
     Columns = [
-        {key(Field, Atoms), minato_codec:decoder(Oid, Format, CodecOpts)}
-     || #{type_oid := Oid, format := Format} = Field <- Fields
+        {
+            key(Field, Atoms),
+            minato_codec:decoder(Oid, Format, column_opts(Name, Named, CodecOpts, Exact))
+        }
+     || #{name := Name, type_oid := Oid, format := Format} = Field <- Fields
     ],
     {maps:get(return_rows_as_maps, Opts, false), Columns}.
 
@@ -805,6 +819,16 @@ key(#{name := Name}, true) ->
     end;
 key(#{name := Name}, false) ->
     Name.
+
+-spec column_opts(binary(), [binary()], minato_codec:opts(), minato_codec:opts()) ->
+    minato_codec:opts().
+column_opts(_Name, [], CodecOpts, _Exact) ->
+    CodecOpts;
+column_opts(Name, Named, CodecOpts, Exact) ->
+    case lists:member(Name, Named) of
+        true -> Exact;
+        false -> CodecOpts
+    end.
 
 -spec codec_opts(opts()) -> minato_codec:opts().
 codec_opts(Opts) ->
