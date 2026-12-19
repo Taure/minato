@@ -259,6 +259,68 @@ named_columns_decode_times_in_microseconds_test() ->
         })
     ).
 
+every_time_type_and_no_other_decodes_in_microseconds_when_named_test() ->
+    At = {{2026, 8, 5}, {12, 0, 0}},
+    Fields = [
+        described(~"naive", 1114, binary),
+        described(~"clocks", 1183, binary),
+        described(~"naives", 1115, binary),
+        described(~"day", 1082, binary)
+    ],
+    Columns = [
+        encoded(1114, At),
+        encoded(1183, [{1, 2, 3}]),
+        encoded(1115, [At]),
+        encoded(1082, {2026, 8, 5})
+    ],
+    ?assertEqual(
+        {1785931200000000, [3723000000], [1785931200000000], {2026, 8, 5}},
+        minato_protocol:row(Fields, Columns, #{
+            microsecond_columns => [~"naive", ~"clocks", ~"naives", ~"day"]
+        })
+    ).
+
+checked_opts_fills_in_the_defaults_test() ->
+    ?assertEqual(
+        {ok, #{
+            return_rows_as_maps => false,
+            column_name_as_atom => false,
+            uuid_format => string,
+            datetime_format => datetime,
+            microsecond_columns => [],
+            numeric_format => binary
+        }},
+        minato_protocol:checked_opts(#{timeout => 5000})
+    ),
+    ?assertMatch(
+        {ok, #{
+            return_rows_as_maps := true, microsecond_columns := [~"at"], numeric_format := float
+        }},
+        minato_protocol:checked_opts(#{
+            return_rows_as_maps => true, microsecond_columns => [~"at"], numeric_format => float
+        })
+    ).
+
+checked_opts_names_the_first_key_it_cannot_take_test_() ->
+    [
+        ?_assertEqual({error, {invalid_option, Key}}, minato_protocol:checked_opts(#{Key => Value}))
+     || {Key, Value} <- [
+            {return_rows_as_maps, 1},
+            {column_name_as_atom, yes},
+            {uuid_format, hex},
+            {datetime_format, iso8601},
+            {numeric_format, decimal},
+            {microsecond_columns, [at]},
+            {microsecond_columns, lists:duplicate(1665, ~"at")}
+        ]
+    ] ++
+        [
+            ?_assertMatch(
+                {ok, #{microsecond_columns := [_ | _]}},
+                minato_protocol:checked_opts(#{microsecond_columns => lists:duplicate(1664, ~"at")})
+            )
+        ].
+
 encoded(Oid, Value) ->
     case minato_codec:encode(Oid, Value, binary) of
         null -> error({unexpected_null, Oid});

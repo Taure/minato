@@ -138,12 +138,13 @@ Decoding options, plus how long the statement may run.
   numeric_format => binary | float}
 ```
 
-`microsecond_columns` is a list of binaries, the column names as the server
-sends them. Anything else raises
-`error({minato_query, #{message := options, reason := {invalid_option, microsecond_columns}}})`
-before the statement is sent, as a bad `timeout` does.
+An option given a value it does not take, such as a `microsecond_columns` that
+is not a list of binaries, raises
+`error({minato_query, #{message := options, reason := {invalid_option, Key}}})`
+before the statement is sent.
 
-Everything but `timeout` is passed to `m:minato_protocol` unchanged. `timeout`
+Everything but `timeout` is checked by `minato_protocol:checked_opts/1` and
+passed to `m:minato_protocol`. `timeout`
 becomes a deadline on the statement: when it expires the statement is cancelled
 on the server rather than abandoned, and comes back as `57014` with the
 connection still usable. It defaults to the connection's own read timeout, so a
@@ -532,22 +533,13 @@ decoding(Opts) when map_size(Opts) =:= 0 ->
     ?DEFAULT_DECODING;
 decoding(#{timeout := _} = Opts) when map_size(Opts) =:= 1 ->
     ?DEFAULT_DECODING;
+%% Refused before anything is sent, as a bad timeout is: the decoder that reads
+%% them is built once the server has answered.
 decoding(Opts) ->
-    #{
-        return_rows_as_maps => maps:get(return_rows_as_maps, Opts, false),
-        column_name_as_atom => maps:get(column_name_as_atom, Opts, false),
-        uuid_format => maps:get(uuid_format, Opts, string),
-        datetime_format => maps:get(datetime_format, Opts, datetime),
-        microsecond_columns => names(maps:get(microsecond_columns, Opts, [])),
-        numeric_format => maps:get(numeric_format, Opts, binary)
-    }.
-
-%% Refused before anything is sent, as a bad timeout is: the decoder that
-%% reads it is built once the server has answered.
--spec names(term()) -> [binary()].
-names([]) -> [];
-names([Name | Names]) when is_binary(Name) -> [Name | names(Names)];
-names(_NotNames) -> bad(options, {invalid_option, microsecond_columns}, microsecond_columns).
+    case minato_protocol:checked_opts(Opts) of
+        {ok, Decoding} -> Decoding;
+        {error, {invalid_option, Key} = Reason} -> bad(options, Reason, Key)
+    end.
 
 -doc """
 Close a prepared statement and free what the server holds for it.

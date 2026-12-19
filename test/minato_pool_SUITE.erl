@@ -282,14 +282,18 @@ named_columns_decode_in_microseconds_through_the_pool(_Config) ->
     ),
     ?assertError(
         {minato_query, #{reason := {invalid_option, microsecond_columns}}},
-        minato:query(?POOL, Sql, [], unnamed(~"exact"))
+        minato:query(?POOL, Sql, [], bad_options(#{microsecond_columns => ~"exact"}))
+    ),
+    ?assertError(
+        {minato_query, #{reason := {invalid_option, return_rows_as_maps}}},
+        minato:simple(?POOL, Sql, bad_options(#{return_rows_as_maps => 'maybe'}))
     ),
     ?assertMatch(#{disconnects := 0}, minato:stats(?POOL)).
 
-%% An option the type forbids, refused at run time too.
--spec unnamed(term()) -> dynamic().
-unnamed(Names) ->
-    #{microsecond_columns => Names}.
+%% Options the type forbids, refused at run time too.
+-spec bad_options(map()) -> dynamic().
+bad_options(Opts) ->
+    Opts.
 
 -spec a_failing_statement_does_not_cost_the_connection([{atom(), term()}]) -> ok.
 a_failing_statement_does_not_cost_the_connection(_Config) ->

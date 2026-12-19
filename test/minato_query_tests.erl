@@ -682,6 +682,45 @@ a_time_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
         Timeout <- ["5000", ~"5000", -1, 1.5, never]
     ].
 
+an_option_value_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
+    [
+        {lists:flatten(io_lib:format("~p given ~p => ~p", [Path, Key, Value])), fun() ->
+            {Server, Conn} = connected(prepared([], [?TEXT]) ++ [selected([~"1"])]),
+            {ok, Statement, Ready} = minato_query:prepare(Conn, ~"mine", ~"SELECT 1"),
+            _ = asked(Server),
+            ?assertError(
+                {minato_query, #{
+                    message := options, reason := {invalid_option, Key}, data := Key
+                }},
+                run(Path, Ready, Statement, #{Key => Value})
+            ),
+            ?assertMatch({ok, [#{rows := [{~"1"}]}], _Read}, minato_query:simple(Ready, ~"s")),
+            ?assertEqual([{query, ~"s"}], asked(Server))
+        end}
+     || Path <- [simple, query, cached, execute],
+        {Key, Value} <- [
+            {return_rows_as_maps, 'maybe'},
+            {column_name_as_atom, ~"true"},
+            {uuid_format, text},
+            {datetime_format, iso8601},
+            {numeric_format, decimal}
+        ]
+    ].
+
+a_column_list_of_binaries_is_taken_test() ->
+    {_Server, Conn} = connected([selected([~"1"])]),
+    ?assertMatch(
+        {ok, [#{rows := [{~"1"}]}], _Read},
+        minato_query:simple(Conn, ~"s", #{microsecond_columns => [~"exact", ~"seen"]})
+    ).
+
+a_lower_layer_refuses_what_it_cannot_decode_test() ->
+    {_Server, Conn} = connected([]),
+    ?assertError(
+        {minato_conn, #{message := options, reason := {invalid_option, microsecond_columns}}},
+        minato_conn:decoding_opts(Conn, unchecked(#{microsecond_columns => ~"exact"}))
+    ).
+
 a_column_list_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
     [
         {lists:flatten(io_lib:format("~p given ~p", [Path, Named])), fun() ->
@@ -700,11 +739,16 @@ a_column_list_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
             ?assertEqual([{query, ~"s"}], asked(Server))
         end}
      || Path <- [simple, query, cached, execute],
-        Named <- [~"exact", exact, [exact], [~"exact" | seen_tail()]]
+        Named <- [
+            ~"exact", exact, [exact], [~"exact" | improper_tail()], lists:duplicate(1665, ~"exact")
+        ]
     ].
 
--spec seen_tail() -> dynamic().
-seen_tail() -> ~"seen".
+-spec improper_tail() -> dynamic().
+improper_tail() -> ~"seen".
+
+-spec unchecked(map()) -> dynamic().
+unchecked(Opts) -> Opts.
 
 %% Options the type forbids, because what is checked is that they are refused
 %% at run time too.

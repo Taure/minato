@@ -1174,12 +1174,19 @@ the layer above cannot work there, because the rows of the next statement may
 already have been framed by the time that layer sees the description. Framing
 therefore rebuilds the decoder itself as it passes each one, and drops it at
 the `CommandComplete` that ends the statement.
+
+`Opts` is checked here, before the statement is sent, with
+`minato_protocol:checked_opts/1`. One it cannot read raises
+`error({minato_conn, #{message := options, reason := {invalid_option, Key}}})`.
 """.
 -spec decoding_opts(conn(), minato_protocol:opts() | undefined) -> conn().
 decoding_opts(#conn{frame_opts = Opts} = Conn, undefined) ->
     Conn#conn{frame_opts = maps:remove(decode_opts, maps:remove(decoder, Opts))};
 decoding_opts(#conn{frame_opts = Opts} = Conn, DecodeOpts) ->
-    Conn#conn{frame_opts = Opts#{decode_opts => DecodeOpts}}.
+    case minato_protocol:checked_opts(DecodeOpts) of
+        {ok, Checked} -> Conn#conn{frame_opts = Opts#{decode_opts => Checked}};
+        {error, {invalid_option, Key} = Reason} -> bad(options, Reason, Key)
+    end.
 
 -doc """
 Whether this connection is still worth handing to a caller.

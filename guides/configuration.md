@@ -278,13 +278,19 @@ Options to `minato:query/4`, `minato:simple/3` and the `minato_query` functions:
 
 | option | default | |
 | --- | --- | --- |
-| `timeout` | the connection's `timeout` | deadline for the statement, in milliseconds or `infinity`; on expiry it is cancelled on the server, not abandoned. Anything else raises `{minato_query, #{reason := {invalid_option, timeout}}}` before the statement is sent |
+| `timeout` | the connection's `timeout` | deadline for the statement, in milliseconds or `infinity`; on expiry it is cancelled on the server, not abandoned |
 | `return_rows_as_maps` | `false` | a map per row instead of a tuple |
 | `column_name_as_atom` | `false` | atom keys in those maps, for names that are atoms already |
 | `uuid_format` | `string` | `binary` for the raw 16 bytes |
 | `datetime_format` | `datetime` | `microseconds` for lossless integers |
-| `microsecond_columns` | `[]` | column names whose `time`, `timestamp` and `timestamptz` values, and arrays of them, decode as `microseconds` whatever `datetime_format` says. Not a list of binaries raises `{minato_query, #{reason := {invalid_option, microsecond_columns}}}` before the statement is sent |
+| `microsecond_columns` | `[]` | column names whose `time`, `timestamp` and `timestamptz` values, and arrays of them, decode as `microseconds` whatever `datetime_format` says. At most 1664 names, the most columns a result can have |
 | `numeric_format` | `binary` | `float` for a float in place of the exact decimal text |
+
+A value an option does not take, such as `return_rows_as_maps => yes` or a
+`microsecond_columns` that is not a list of binaries, raises
+`{minato_query, #{reason := {invalid_option, Key}}}` before the statement is
+sent, and a pooled connection goes back to the pool. A key that is not an
+option is ignored.
 
 `column_name_as_atom` never makes an atom: the server chooses the names of the
 columns it describes, and an atom is never collected. A key is an atom when the
