@@ -154,7 +154,9 @@ rest of the row. A name is compared with the binary in the row description,
 whatever `column_name_as_atom` says, and so case-sensitively after the server
 has folded an unquoted alias to lower case. A column of another table or an
 expression with the same name decodes the same way: name them apart. The list
-holds at most 1664 names, the most columns a result can have.
+holds at most 1664 names, the most columns a result can have, each of at most
+1024 bytes. The server cuts a name to 63 bytes unless it was built otherwise,
+so a longer one matches nothing.
 
 `decoder/2` and `row/3` take these options as typed. `checked_opts/1` checks a
 map from anywhere else and fills in the defaults.
@@ -192,6 +194,7 @@ over without losing the stream.
 -define(HEAP_BINARY_LIMIT, 64).
 -define(RETENTION_RATIO, 4).
 -define(MAX_RESULT_COLUMNS, 1664).
+-define(MAX_COLUMN_NAME, 1024).
 
 -doc "A message a client sends to a server.".
 -type frontend() ::
@@ -528,8 +531,8 @@ row(Fields, Columns, Opts) ->
     decode_columns(decoder(Fields, Opts), Columns).
 
 -doc """
-Check decode options and fill in the defaults, or name the first key whose
-value is not one it takes: `{error, {invalid_option, Key}}`.
+Check decode options and fill in the defaults, or name a key whose value is
+not one it takes: `{error, {invalid_option, Key}}`.
 
 A decoder is built only once the server has described its columns, so an
 option it cannot read raises when the statement is already on the wire. A
@@ -576,7 +579,9 @@ numeric_format(_Other) -> throw({invalid_option, numeric_format}).
 -spec names(term(), non_neg_integer()) -> [binary()].
 names([], _Count) ->
     [];
-names([Name | Names], Count) when is_binary(Name), Count < ?MAX_RESULT_COLUMNS ->
+names([Name | Names], Count) when
+    is_binary(Name), byte_size(Name) =< ?MAX_COLUMN_NAME, Count < ?MAX_RESULT_COLUMNS
+->
     [Name | names(Names, Count + 1)];
 names(_NotNames, _Count) ->
     throw({invalid_option, microsecond_columns}).

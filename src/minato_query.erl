@@ -144,10 +144,9 @@ is not a list of binaries, raises
 before the statement is sent.
 
 Everything but `timeout` is checked by `minato_protocol:checked_opts/1` and
-passed to `m:minato_protocol`. `timeout`
-becomes a deadline on the statement: when it expires the statement is cancelled
-on the server rather than abandoned, and comes back as `57014` with the
-connection still usable. It defaults to the connection's own read timeout, so a
+passed to `m:minato_protocol`. `timeout` becomes a deadline on the statement:
+when it expires the statement is cancelled on the server rather than
+abandoned, and comes back as `57014` with the connection still usable. It defaults to the connection's own read timeout, so a
 statement that outlives that costs a statement rather than a connection. See
 `minato_conn:deadline/2`.
 
@@ -522,7 +521,8 @@ name(#statement{name = Name}) ->
 
 -spec bounded(conn(), opts()) -> conn().
 bounded(Conn, Opts) ->
-    case maps:get(timeout, Opts, minato_conn:timeout(Conn)) of
+    case is_map(Opts) andalso maps:get(timeout, Opts, minato_conn:timeout(Conn)) of
+        false -> bad(options, {invalid_option, opts}, opts);
         infinity -> minato_conn:deadline(Conn, infinity);
         Timeout when is_integer(Timeout), Timeout >= 0 -> minato_conn:deadline(Conn, Timeout);
         _NotATime -> bad(options, {invalid_option, timeout}, timeout)

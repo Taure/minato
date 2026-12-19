@@ -191,7 +191,8 @@ the server issued is the whole of the authorisation.
     password,
     connect_timeout,
     timeout,
-    cancel_timeout
+    cancel_timeout,
+    frame_opts
 ]).
 -define(CLOSE_DRAIN_CAP, 1000).
 -define(CLOSER_LIFETIME, 5000).
@@ -248,7 +249,7 @@ How to reach a server and who to be.
   transport => inet | socket,
   prepared_statements => non_neg_integer(),
   cancel_timeout => timeout(),
-  frame_opts => minato_protocol:frame_opts()}
+  frame_opts => #{max_message_length => pos_integer()}}
 ```
 
 `user` is the only one that has to be given. `database` defaults to `user`, as
@@ -372,7 +373,7 @@ connection waits for the server to close first, to at most a second; see
     transport => inet | socket,
     prepared_statements => non_neg_integer(),
     cancel_timeout => timeout(),
-    frame_opts => minato_protocol:frame_opts()
+    frame_opts => #{max_message_length => pos_integer()}
 }.
 
 -doc """
@@ -526,8 +527,11 @@ is `false`, `session_tickets` is `disabled`, there is no `reuse_session`
 or `use_ticket`, a `key` or `cert`, given alone or in `certs_keys`, is one
 `m:ssl` can use: a certificate that decodes, and a key that decodes or names an
 algorithm `m:ssl` signs with, and there is no `receiver_spawn_opts` or
-`sender_spawn_opts`; and `connect_timeout`, `timeout` and `cancel_timeout` are
-each a number of milliseconds, an integer that is not negative, or `infinity`.
+`sender_spawn_opts`; `connect_timeout`, `timeout` and `cancel_timeout` are
+each a number of milliseconds, an integer that is not negative, or `infinity`;
+and `frame_opts` is a map whose only key is `max_message_length`, an integer of
+at least 4. The decoder framing uses is set per statement by `m:minato_query`,
+so a connection does not take one.
 
 Anything else answers `{error, {invalid_option, Key}}` for the first key that
 is wrong, a key that is not an option before a value that is not one, without
@@ -599,7 +603,13 @@ valid(password, Sealed, _Opts) ->
 valid(Time, Timeout, _Opts) when
     Time =:= connect_timeout; Time =:= timeout; Time =:= cancel_timeout
 ->
-    Timeout =:= infinity orelse (is_integer(Timeout) andalso Timeout >= 0).
+    Timeout =:= infinity orelse (is_integer(Timeout) andalso Timeout >= 0);
+valid(frame_opts, Frame, _Opts) when map_size(Frame) =:= 0 ->
+    true;
+valid(frame_opts, #{max_message_length := Max} = Frame, _Opts) when map_size(Frame) =:= 1 ->
+    is_integer(Max) andalso Max >= 4;
+valid(frame_opts, _Other, _Opts) ->
+    false.
 
 %% No hostname has an `@` or a `/` in it, and a connection URL put where the host
 %% goes has both, with the password between them. A host is logged and kept
@@ -1175,9 +1185,11 @@ already have been framed by the time that layer sees the description. Framing
 therefore rebuilds the decoder itself as it passes each one, and drops it at
 the `CommandComplete` that ends the statement.
 
-`Opts` is checked here, before the statement is sent, with
-`minato_protocol:checked_opts/1`. One it cannot read raises
+`Opts` is checked with `minato_protocol:checked_opts/1`, and one it cannot
+read raises
 `error({minato_conn, #{message := options, reason := {invalid_option, Key}}})`.
+Call this before sending the statement: raised after the send, it leaves the
+answer unread on the connection.
 """.
 -spec decoding_opts(conn(), minato_protocol:opts() | undefined) -> conn().
 decoding_opts(#conn{frame_opts = Opts} = Conn, undefined) ->

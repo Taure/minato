@@ -301,7 +301,7 @@ checked_opts_fills_in_the_defaults_test() ->
         })
     ).
 
-checked_opts_names_the_first_key_it_cannot_take_test_() ->
+checked_opts_names_a_key_it_cannot_take_test_() ->
     [
         ?_assertEqual({error, {invalid_option, Key}}, minato_protocol:checked_opts(#{Key => Value}))
      || {Key, Value} <- [
@@ -311,13 +311,18 @@ checked_opts_names_the_first_key_it_cannot_take_test_() ->
             {datetime_format, iso8601},
             {numeric_format, decimal},
             {microsecond_columns, [at]},
-            {microsecond_columns, lists:duplicate(1665, ~"at")}
+            {microsecond_columns, lists:duplicate(1665, ~"at")},
+            {microsecond_columns, [binary:copy(~"a", 1025)]}
         ]
     ] ++
         [
             ?_assertMatch(
                 {ok, #{microsecond_columns := [_ | _]}},
                 minato_protocol:checked_opts(#{microsecond_columns => lists:duplicate(1664, ~"at")})
+            ),
+            ?_assertMatch(
+                {ok, #{microsecond_columns := [_]}},
+                minato_protocol:checked_opts(#{microsecond_columns => [binary:copy(~"a", 1024)]})
             )
         ].
 

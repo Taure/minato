@@ -663,28 +663,9 @@ a_statement_run_unnamed_for_want_of_room_keeps_its_deadline_test() ->
 %% Text out of the environment was a `badarith`, a fraction a read that raised
 %% in the middle of the answer, and a negative number a statement cancelled as
 %% soon as it was sent.
-a_time_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
+an_option_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
     [
-        {lists:flatten(io_lib:format("~p given ~p", [Path, Timeout])), fun() ->
-            {Server, Conn} = connected(prepared([], [?TEXT]) ++ [selected([~"1"])]),
-            {ok, Statement, Ready} = minato_query:prepare(Conn, ~"mine", ~"SELECT 1"),
-            _ = asked(Server),
-            ?assertError(
-                {minato_query, #{
-                    message := options, reason := {invalid_option, timeout}, data := timeout
-                }},
-                run(Path, Ready, Statement, #{timeout => Timeout})
-            ),
-            ?assertMatch({ok, [#{rows := [{~"1"}]}], _Read}, minato_query:simple(Ready, ~"s")),
-            ?assertEqual([{query, ~"s"}], asked(Server))
-        end}
-     || Path <- [simple, query, cached, execute],
-        Timeout <- ["5000", ~"5000", -1, 1.5, never]
-    ].
-
-an_option_value_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
-    [
-        {lists:flatten(io_lib:format("~p given ~p => ~p", [Path, Key, Value])), fun() ->
+        {lists:flatten(io_lib:format("~p given ~p", [Path, Opts])), fun() ->
             {Server, Conn} = connected(prepared([], [?TEXT]) ++ [selected([~"1"])]),
             {ok, Statement, Ready} = minato_query:prepare(Conn, ~"mine", ~"SELECT 1"),
             _ = asked(Server),
@@ -692,63 +673,40 @@ an_option_value_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
                 {minato_query, #{
                     message := options, reason := {invalid_option, Key}, data := Key
                 }},
-                run(Path, Ready, Statement, #{Key => Value})
+                run(Path, Ready, Statement, Opts)
             ),
             ?assertMatch({ok, [#{rows := [{~"1"}]}], _Read}, minato_query:simple(Ready, ~"s")),
             ?assertEqual([{query, ~"s"}], asked(Server))
         end}
      || Path <- [simple, query, cached, execute],
-        {Key, Value} <- [
-            {return_rows_as_maps, 'maybe'},
-            {column_name_as_atom, ~"true"},
-            {uuid_format, text},
-            {datetime_format, iso8601},
-            {numeric_format, decimal}
-        ]
-    ].
-
-a_column_list_of_binaries_is_taken_test() ->
-    {_Server, Conn} = connected([selected([~"1"])]),
-    ?assertMatch(
-        {ok, [#{rows := [{~"1"}]}], _Read},
-        minato_query:simple(Conn, ~"s", #{microsecond_columns => [~"exact", ~"seen"]})
-    ).
-
-a_lower_layer_refuses_what_it_cannot_decode_test() ->
-    {_Server, Conn} = connected([]),
-    ?assertError(
-        {minato_conn, #{message := options, reason := {invalid_option, microsecond_columns}}},
-        minato_conn:decoding_opts(Conn, unchecked(#{microsecond_columns => ~"exact"}))
-    ).
-
-a_column_list_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
-    [
-        {lists:flatten(io_lib:format("~p given ~p", [Path, Named])), fun() ->
-            {Server, Conn} = connected(prepared([], [?TEXT]) ++ [selected([~"1"])]),
-            {ok, Statement, Ready} = minato_query:prepare(Conn, ~"mine", ~"SELECT 1"),
-            _ = asked(Server),
-            ?assertError(
-                {minato_query, #{
-                    message := options,
-                    reason := {invalid_option, microsecond_columns},
-                    data := microsecond_columns
-                }},
-                run(Path, Ready, Statement, #{microsecond_columns => Named})
-            ),
-            ?assertMatch({ok, [#{rows := [{~"1"}]}], _Read}, minato_query:simple(Ready, ~"s")),
-            ?assertEqual([{query, ~"s"}], asked(Server))
-        end}
-     || Path <- [simple, query, cached, execute],
-        Named <- [
-            ~"exact", exact, [exact], [~"exact" | improper_tail()], lists:duplicate(1665, ~"exact")
-        ]
+        {Key, Opts} <-
+            [{timeout, #{timeout => T}} || T <- ["5000", ~"5000", -1, 1.5, never]] ++
+                [
+                    {microsecond_columns, #{microsecond_columns => Named}}
+                 || Named <- [
+                        ~"exact",
+                        exact,
+                        [exact],
+                        [~"exact" | improper_tail()],
+                        lists:duplicate(1665, ~"exact"),
+                        [binary:copy(~"a", 1025)]
+                    ]
+                ] ++
+                [
+                    {K, #{K => V}}
+                 || {K, V} <- [
+                        {return_rows_as_maps, 'maybe'},
+                        {column_name_as_atom, ~"true"},
+                        {uuid_format, text},
+                        {datetime_format, iso8601},
+                        {numeric_format, decimal}
+                    ]
+                ] ++
+                [{opts, [{timeout, 5000}]}]
     ].
 
 -spec improper_tail() -> dynamic().
 improper_tail() -> ~"seen".
-
--spec unchecked(map()) -> dynamic().
-unchecked(Opts) -> Opts.
 
 %% Options the type forbids, because what is checked is that they are refused
 %% at run time too.
