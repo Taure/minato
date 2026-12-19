@@ -82,6 +82,7 @@ query, so they belong with the pool that hands connections out.
     column_name_as_atom => false,
     uuid_format => string,
     datetime_format => datetime,
+    microsecond_columns => [],
     numeric_format => binary
 }).
 
@@ -133,13 +134,19 @@ Decoding options, plus how long the statement may run.
   column_name_as_atom => boolean(),
   uuid_format => string | binary,
   datetime_format => datetime | microseconds,
+  microsecond_columns => [binary()],
   numeric_format => binary | float}
 ```
 
-Everything but `timeout` is passed to `m:minato_protocol` unchanged. `timeout`
-becomes a deadline on the statement: when it expires the statement is cancelled
-on the server rather than abandoned, and comes back as `57014` with the
-connection still usable. It defaults to the connection's own read timeout, so a
+An option given a value it does not take, such as a `microsecond_columns` that
+is not a list of binaries, raises
+`error({minato_query, #{message := options, reason := {invalid_option, Key}}})`
+before the statement is sent.
+
+Everything but `timeout` is checked by `minato_protocol:checked_opts/1` and
+passed to `m:minato_protocol`. `timeout` becomes a deadline on the statement:
+when it expires the statement is cancelled on the server rather than
+abandoned, and comes back as `57014` with the connection still usable. It defaults to the connection's own read timeout, so a
 statement that outlives that costs a statement rather than a connection. See
 `minato_conn:deadline/2`.
 
@@ -156,6 +163,7 @@ as soon as it was sent.
     column_name_as_atom => boolean(),
     uuid_format => string | binary,
     datetime_format => datetime | microseconds,
+    microsecond_columns => [binary()],
     numeric_format => binary | float
 }.
 
@@ -513,7 +521,8 @@ name(#statement{name = Name}) ->
 
 -spec bounded(conn(), opts()) -> conn().
 bounded(Conn, Opts) ->
-    case maps:get(timeout, Opts, minato_conn:timeout(Conn)) of
+    case is_map(Opts) andalso maps:get(timeout, Opts, minato_conn:timeout(Conn)) of
+        false -> bad(options, {invalid_option, opts}, opts);
         infinity -> minato_conn:deadline(Conn, infinity);
         Timeout when is_integer(Timeout), Timeout >= 0 -> minato_conn:deadline(Conn, Timeout);
         _NotATime -> bad(options, {invalid_option, timeout}, timeout)
@@ -524,14 +533,13 @@ decoding(Opts) when map_size(Opts) =:= 0 ->
     ?DEFAULT_DECODING;
 decoding(#{timeout := _} = Opts) when map_size(Opts) =:= 1 ->
     ?DEFAULT_DECODING;
+%% Refused before anything is sent, as a bad timeout is: the decoder that reads
+%% them is built once the server has answered.
 decoding(Opts) ->
-    #{
-        return_rows_as_maps => maps:get(return_rows_as_maps, Opts, false),
-        column_name_as_atom => maps:get(column_name_as_atom, Opts, false),
-        uuid_format => maps:get(uuid_format, Opts, string),
-        datetime_format => maps:get(datetime_format, Opts, datetime),
-        numeric_format => maps:get(numeric_format, Opts, binary)
-    }.
+    case minato_protocol:checked_opts(Opts) of
+        {ok, Decoding} -> Decoding;
+        {error, {invalid_option, Key} = Reason} -> bad(options, Reason, Key)
+    end.
 
 -doc """
 Close a prepared statement and free what the server holds for it.
@@ -711,6 +719,7 @@ decoder(#statement{decoder = Decoder}, #{
     column_name_as_atom := false,
     uuid_format := string,
     datetime_format := datetime,
+    microsecond_columns := [],
     numeric_format := binary
 }) ->
     Decoder;

@@ -663,40 +663,61 @@ a_statement_run_unnamed_for_want_of_room_keeps_its_deadline_test() ->
 %% Text out of the environment was a `badarith`, a fraction a read that raised
 %% in the middle of the answer, and a negative number a statement cancelled as
 %% soon as it was sent.
-a_time_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
+an_option_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
     [
-        {lists:flatten(io_lib:format("~p given ~p", [Path, Timeout])), fun() ->
+        {lists:flatten(io_lib:format("~p given ~p", [Path, Opts])), fun() ->
             {Server, Conn} = connected(prepared([], [?TEXT]) ++ [selected([~"1"])]),
             {ok, Statement, Ready} = minato_query:prepare(Conn, ~"mine", ~"SELECT 1"),
             _ = asked(Server),
             ?assertError(
                 {minato_query, #{
-                    message := options, reason := {invalid_option, timeout}, data := timeout
+                    message := options, reason := {invalid_option, Key}, data := Key
                 }},
-                timed(Path, Ready, Statement, Timeout)
+                run(Path, Ready, Statement, Opts)
             ),
             ?assertMatch({ok, [#{rows := [{~"1"}]}], _Read}, minato_query:simple(Ready, ~"s")),
             ?assertEqual([{query, ~"s"}], asked(Server))
         end}
      || Path <- [simple, query, cached, execute],
-        Timeout <- ["5000", ~"5000", -1, 1.5, never]
+        {Key, Opts} <-
+            [{timeout, #{timeout => T}} || T <- ["5000", ~"5000", -1, 1.5, never]] ++
+                [
+                    {microsecond_columns, #{microsecond_columns => Named}}
+                 || Named <- [
+                        ~"exact",
+                        exact,
+                        [exact],
+                        [~"exact" | improper_tail()],
+                        lists:duplicate(1665, ~"exact"),
+                        [binary:copy(~"a", 1025)]
+                    ]
+                ] ++
+                [
+                    {K, #{K => V}}
+                 || {K, V} <- [
+                        {return_rows_as_maps, 'maybe'},
+                        {column_name_as_atom, ~"true"},
+                        {uuid_format, text},
+                        {datetime_format, iso8601},
+                        {numeric_format, decimal}
+                    ]
+                ] ++
+                [{opts, [{timeout, 5000}]}]
     ].
+
+-spec improper_tail() -> dynamic().
+improper_tail() -> ~"seen".
 
 %% Options the type forbids, because what is checked is that they are refused
 %% at run time too.
--spec timed(atom(), minato_conn:conn(), minato_query:statement(), term()) -> dynamic().
-timed(Path, Conn, Statement, Timeout) ->
-    Opts = lasting(Timeout),
+-spec run(atom(), minato_conn:conn(), minato_query:statement(), dynamic()) -> dynamic().
+run(Path, Conn, Statement, Opts) ->
     case Path of
         simple -> minato_query:simple(Conn, ~"SELECT 1", Opts);
         query -> minato_query:query(Conn, ?SQL, [1], Opts);
         cached -> minato_query:cached(Conn, ?SQL, [1], Opts);
         execute -> minato_query:execute(Conn, Statement, [], Opts)
     end.
-
--spec lasting(term()) -> dynamic().
-lasting(Timeout) ->
-    #{timeout => Timeout}.
 
 a_statement_may_be_given_no_deadline_test() ->
     {_Server, Conn} = connected([selected([~"1"])]),
