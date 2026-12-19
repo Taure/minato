@@ -148,11 +148,12 @@ back under a binary key.
 `m:minato_codec` unchanged.
 
 `microsecond_columns` names columns whose `time`, `timestamp` and
-`timestamptz` values decode as `datetime_format => microseconds` does, whatever
-`datetime_format` says for the rest of the row. A caller that types its columns
-asks for exact times on the ones it reads as such, and every other column keeps
-its shape. Names are matched against the row description, so a column of
-another table or an expression with the same name decodes the same way.
+`timestamptz` values, and arrays of them, decode as
+`datetime_format => microseconds` does, whatever `datetime_format` says for the
+rest of the row. A name is compared with the binary in the row description,
+whatever `column_name_as_atom` says, and so case-sensitively after the server
+has folded an unquoted alias to lower case. A column of another table or an
+expression with the same name decodes the same way: name them apart.
 
 ## Messages not modelled
 
@@ -535,15 +536,11 @@ cost for a caller decoding a single row.
 -spec decoder([field()], opts()) -> decoder().
 decoder(Fields, Opts) ->
     CodecOpts = codec_opts(Opts),
-    Exact = CodecOpts#{datetime_format => microseconds},
-    Named = maps:get(microsecond_columns, Opts, []),
+    Named = maps:from_keys(maps:get(microsecond_columns, Opts, []), true),
     Atoms = maps:get(column_name_as_atom, Opts, false),
     Columns = [
-        {
-            key(Field, Atoms),
-            minato_codec:decoder(Oid, Format, column_opts(Name, Named, CodecOpts, Exact))
-        }
-     || #{name := Name, type_oid := Oid, format := Format} = Field <- Fields
+        {key(Field, Atoms), minato_codec:decoder(Oid, Format, column_opts(Field, Named, CodecOpts))}
+     || #{type_oid := Oid, format := Format} = Field <- Fields
     ],
     {maps:get(return_rows_as_maps, Opts, false), Columns}.
 
@@ -820,15 +817,19 @@ key(#{name := Name}, true) ->
 key(#{name := Name}, false) ->
     Name.
 
--spec column_opts(binary(), [binary()], minato_codec:opts(), minato_codec:opts()) ->
-    minato_codec:opts().
-column_opts(_Name, [], CodecOpts, _Exact) ->
+%% time, timestamp, timestamptz and their arrays.
+-spec column_opts(field(), #{binary() => true}, minato_codec:opts()) -> minato_codec:opts().
+column_opts(_Field, Named, CodecOpts) when map_size(Named) =:= 0 ->
     CodecOpts;
-column_opts(Name, Named, CodecOpts, Exact) ->
-    case lists:member(Name, Named) of
-        true -> Exact;
-        false -> CodecOpts
-    end.
+column_opts(#{name := Name, type_oid := Oid}, Named, CodecOpts) when
+    Oid =:= 1083; Oid =:= 1114; Oid =:= 1184; Oid =:= 1183; Oid =:= 1115; Oid =:= 1185
+->
+    case Named of
+        #{Name := true} -> CodecOpts#{datetime_format => microseconds};
+        #{} -> CodecOpts
+    end;
+column_opts(_Field, _Named, CodecOpts) ->
+    CodecOpts.
 
 -spec codec_opts(opts()) -> minato_codec:opts().
 codec_opts(Opts) ->

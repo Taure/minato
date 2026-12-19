@@ -145,8 +145,15 @@ named_columns_decode_in_microseconds_on_every_path(Config) ->
     {ok, Statement, C4} = minato_query:prepare(C3, ~"exact_named", Sql),
     {ok, Prepared, C5} = minato_query:execute(C4, Statement, [], Opts),
     ?assertEqual([Row], maps:get(rows, Prepared)),
-    {ok, [Simple], _Conn} = minato_query:simple(C5, Sql, Opts),
+    {ok, [Simple], C6} = minato_query:simple(C5, Sql, Opts),
     ?assertEqual([Row], maps:get(rows, Simple)),
+    Other = <<Sql/binary, " ">>,
+    {ok, First, C7} = minato_query:cached(C6, Other, [], Opts),
+    ?assertEqual([Row], maps:get(rows, First)),
+    {ok, Plain, _Conn} = minato_query:cached(C7, Other, [], #{}),
+    ?assertEqual(
+        [{{{2026, 12, 19}, {8, 0, 0}}, {{2026, 12, 19}, {8, 0, 0}}}], maps:get(rows, Plain)
+    ),
     ok.
 
 -spec a_second_statement_is_not_decoded_with_the_first_ones_plan([{atom(), term()}]) -> ok.

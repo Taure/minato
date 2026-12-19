@@ -673,7 +673,7 @@ a_time_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
                 {minato_query, #{
                     message := options, reason := {invalid_option, timeout}, data := timeout
                 }},
-                timed(Path, Ready, Statement, Timeout)
+                run(Path, Ready, Statement, #{timeout => Timeout})
             ),
             ?assertMatch({ok, [#{rows := [{~"1"}]}], _Read}, minato_query:simple(Ready, ~"s")),
             ?assertEqual([{query, ~"s"}], asked(Server))
@@ -682,21 +682,40 @@ a_time_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
         Timeout <- ["5000", ~"5000", -1, 1.5, never]
     ].
 
+a_column_list_that_is_not_one_is_refused_before_anything_is_sent_test_() ->
+    [
+        {lists:flatten(io_lib:format("~p given ~p", [Path, Named])), fun() ->
+            {Server, Conn} = connected(prepared([], [?TEXT]) ++ [selected([~"1"])]),
+            {ok, Statement, Ready} = minato_query:prepare(Conn, ~"mine", ~"SELECT 1"),
+            _ = asked(Server),
+            ?assertError(
+                {minato_query, #{
+                    message := options,
+                    reason := {invalid_option, microsecond_columns},
+                    data := microsecond_columns
+                }},
+                run(Path, Ready, Statement, #{microsecond_columns => Named})
+            ),
+            ?assertMatch({ok, [#{rows := [{~"1"}]}], _Read}, minato_query:simple(Ready, ~"s")),
+            ?assertEqual([{query, ~"s"}], asked(Server))
+        end}
+     || Path <- [simple, query, cached, execute],
+        Named <- [~"exact", exact, [exact], [~"exact" | seen_tail()]]
+    ].
+
+-spec seen_tail() -> dynamic().
+seen_tail() -> ~"seen".
+
 %% Options the type forbids, because what is checked is that they are refused
 %% at run time too.
--spec timed(atom(), minato_conn:conn(), minato_query:statement(), term()) -> dynamic().
-timed(Path, Conn, Statement, Timeout) ->
-    Opts = lasting(Timeout),
+-spec run(atom(), minato_conn:conn(), minato_query:statement(), dynamic()) -> dynamic().
+run(Path, Conn, Statement, Opts) ->
     case Path of
         simple -> minato_query:simple(Conn, ~"SELECT 1", Opts);
         query -> minato_query:query(Conn, ?SQL, [1], Opts);
         cached -> minato_query:cached(Conn, ?SQL, [1], Opts);
         execute -> minato_query:execute(Conn, Statement, [], Opts)
     end.
-
--spec lasting(term()) -> dynamic().
-lasting(Timeout) ->
-    #{timeout => Timeout}.
 
 a_statement_may_be_given_no_deadline_test() ->
     {_Server, Conn} = connected([selected([~"1"])]),

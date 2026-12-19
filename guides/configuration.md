@@ -283,6 +283,8 @@ Options to `minato:query/4`, `minato:simple/3` and the `minato_query` functions:
 | `column_name_as_atom` | `false` | atom keys in those maps, for names that are atoms already |
 | `uuid_format` | `string` | `binary` for the raw 16 bytes |
 | `datetime_format` | `datetime` | `microseconds` for lossless integers |
+| `microsecond_columns` | `[]` | column names whose `time`, `timestamp` and `timestamptz` values, and arrays of them, decode as `microseconds` whatever `datetime_format` says. Not a list of binaries raises `{minato_query, #{reason := {invalid_option, microsecond_columns}}}` before the statement is sent |
+| `numeric_format` | `binary` | `float` for a float in place of the exact decimal text |
 
 `column_name_as_atom` never makes an atom: the server chooses the names of the
 columns it describes, and an atom is never collected. A key is an atom when the

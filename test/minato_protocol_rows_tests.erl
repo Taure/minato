@@ -249,6 +249,14 @@ named_columns_decode_times_in_microseconds_test() ->
     ?assertEqual(
         {At, At, {1, 2, 3}, [At]},
         minato_protocol:row(Fields, Columns, #{microsecond_columns => []})
+    ),
+    ?assertMatch(
+        #{exact := Micros, seen := At},
+        minato_protocol:row(Fields, Columns, #{
+            return_rows_as_maps => true,
+            column_name_as_atom => true,
+            microsecond_columns => [~"exact"]
+        })
     ).
 
 encoded(Oid, Value) ->
