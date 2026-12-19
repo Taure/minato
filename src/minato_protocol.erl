@@ -129,6 +129,7 @@ them without decoding.
   column_name_as_atom => boolean(),
   uuid_format => string | binary,
   datetime_format => datetime | microseconds,
+  microsecond_columns => [binary()],
   numeric_format => binary | float}
 ```
 
@@ -145,6 +146,20 @@ back under a binary key.
 
 `uuid_format`, `datetime_format` and `numeric_format` are passed through to
 `m:minato_codec` unchanged.
+
+`microsecond_columns` names columns whose `time`, `timestamp` and
+`timestamptz` values, and arrays of them, decode as
+`datetime_format => microseconds` does, whatever `datetime_format` says for the
+rest of the row. A name is compared with the binary in the row description,
+whatever `column_name_as_atom` says, and so case-sensitively after the server
+has folded an unquoted alias to lower case. A column of another table or an
+expression with the same name decodes the same way: name them apart. The list
+holds at most 1664 names, the most columns a result can have, each of at most
+1024 bytes. The server cuts a name to 63 bytes unless it was built otherwise,
+so a longer one matches nothing.
+
+`decoder/2` and `row/3` take these options as typed. `checked_opts/1` checks a
+map from anywhere else and fills in the defaults.
 
 ## Messages not modelled
 
@@ -166,6 +181,7 @@ over without losing the stream.
     rows/3,
     columns/1,
     decoder/2,
+    checked_opts/1,
     decode_row/2,
     decode_columns/2,
     result/2,
@@ -177,6 +193,8 @@ over without losing the stream.
 -define(SMALLEST_MESSAGE_LENGTH, 4).
 -define(HEAP_BINARY_LIMIT, 64).
 -define(RETENTION_RATIO, 4).
+-define(MAX_RESULT_COLUMNS, 1664).
+-define(MAX_COLUMN_NAME, 1024).
 
 -doc "A message a client sends to a server.".
 -type frontend() ::
@@ -323,6 +341,7 @@ atom for every tag PostgreSQL has and a binary for one it does not.
     column_name_as_atom => boolean(),
     uuid_format => string | binary,
     datetime_format => datetime | microseconds,
+    microsecond_columns => [binary()],
     numeric_format => binary | float
 }.
 
@@ -512,6 +531,62 @@ row(Fields, Columns, Opts) ->
     decode_columns(decoder(Fields, Opts), Columns).
 
 -doc """
+Check decode options and fill in the defaults, or name a key whose value is
+not one it takes: `{error, {invalid_option, Key}}`.
+
+A decoder is built only once the server has described its columns, so an
+option it cannot read raises when the statement is already on the wire. A
+caller that checks first refuses the statement before sending it. Keys this
+module does not read are ignored.
+""".
+-spec checked_opts(map()) -> {ok, opts()} | {error, {invalid_option, atom()}}.
+checked_opts(Opts) ->
+    try
+        {ok, #{
+            return_rows_as_maps => flag(return_rows_as_maps, Opts),
+            column_name_as_atom => flag(column_name_as_atom, Opts),
+            uuid_format => uuid_format(maps:get(uuid_format, Opts, string)),
+            datetime_format => datetime_format(maps:get(datetime_format, Opts, datetime)),
+            microsecond_columns => names(maps:get(microsecond_columns, Opts, []), 0),
+            numeric_format => numeric_format(maps:get(numeric_format, Opts, binary))
+        }}
+    catch
+        throw:{invalid_option, _Key} = Invalid -> {error, Invalid}
+    end.
+
+-spec flag(atom(), map()) -> boolean().
+flag(Key, Opts) ->
+    case maps:get(Key, Opts, false) of
+        Flag when is_boolean(Flag) -> Flag;
+        _NotAFlag -> throw({invalid_option, Key})
+    end.
+
+-spec uuid_format(term()) -> string | binary.
+uuid_format(string) -> string;
+uuid_format(binary) -> binary;
+uuid_format(_Other) -> throw({invalid_option, uuid_format}).
+
+-spec datetime_format(term()) -> datetime | microseconds.
+datetime_format(datetime) -> datetime;
+datetime_format(microseconds) -> microseconds;
+datetime_format(_Other) -> throw({invalid_option, datetime_format}).
+
+-spec numeric_format(term()) -> binary | float.
+numeric_format(binary) -> binary;
+numeric_format(float) -> float;
+numeric_format(_Other) -> throw({invalid_option, numeric_format}).
+
+-spec names(term(), non_neg_integer()) -> [binary()].
+names([], _Count) ->
+    [];
+names([Name | Names], Count) when
+    is_binary(Name), byte_size(Name) =< ?MAX_COLUMN_NAME, Count < ?MAX_RESULT_COLUMNS
+->
+    [Name | names(Names, Count + 1)];
+names(_NotNames, _Count) ->
+    throw({invalid_option, microsecond_columns}).
+
+-doc """
 Work out how to read a row, once, from the description of its columns.
 
 `row/3` answers the same questions for every row of a result set: what type is
@@ -526,9 +601,10 @@ cost for a caller decoding a single row.
 -spec decoder([field()], opts()) -> decoder().
 decoder(Fields, Opts) ->
     CodecOpts = codec_opts(Opts),
+    Named = maps:from_keys(maps:get(microsecond_columns, Opts, []), true),
     Atoms = maps:get(column_name_as_atom, Opts, false),
     Columns = [
-        {key(Field, Atoms), minato_codec:decoder(Oid, Format, CodecOpts)}
+        {key(Field, Atoms), minato_codec:decoder(Oid, Format, column_opts(Field, Named, CodecOpts))}
      || #{type_oid := Oid, format := Format} = Field <- Fields
     ],
     {maps:get(return_rows_as_maps, Opts, false), Columns}.
@@ -805,6 +881,15 @@ key(#{name := Name}, true) ->
     end;
 key(#{name := Name}, false) ->
     Name.
+
+%% Only the time types read datetime_format, so setting it on any other column
+%% changes nothing.
+-spec column_opts(field(), #{binary() => true}, minato_codec:opts()) -> minato_codec:opts().
+column_opts(#{name := Name}, Named, CodecOpts) ->
+    case Named of
+        #{Name := true} -> CodecOpts#{datetime_format => microseconds};
+        #{} -> CodecOpts
+    end.
 
 -spec codec_opts(opts()) -> minato_codec:opts().
 codec_opts(Opts) ->

@@ -478,6 +478,44 @@ startup_carries_the_configured_parameters_test() ->
     ),
     minato_backend_server:stop(Server).
 
+a_connection_takes_no_decoder_test_() ->
+    [
+        ?_assertEqual(
+            {error, {invalid_option, frame_opts}},
+            minato_conn:validate(unchecked(#{user => ~"minato", frame_opts => Frame}))
+        )
+     || Frame <- [
+            #{decode_opts => #{}},
+            #{decoder => junk},
+            #{max_message_length => 3},
+            #{max_message_length => 1024, decode_opts => #{}},
+            [{max_message_length, 1024}]
+        ]
+    ] ++
+        [
+            ?_assertEqual(
+                ok,
+                minato_conn:validate(#{user => ~"minato", frame_opts => #{max_message_length => 4}})
+            )
+        ].
+
+decoding_opts_are_checked_test() ->
+    {Server, {ok, Conn}} = connects([?READY], #{}),
+    ?assertError(
+        {minato_conn, #{
+            message := options,
+            reason := {invalid_option, microsecond_columns},
+            data := microsecond_columns
+        }},
+        minato_conn:decoding_opts(Conn, unchecked(#{microsecond_columns => ~"exact"}))
+    ),
+    ?assertNotEqual(Conn, minato_conn:decoding_opts(Conn, #{numeric_format => float})),
+    ok = minato_conn:close(Conn),
+    minato_backend_server:stop(Server).
+
+-spec unchecked(map()) -> dynamic().
+unchecked(Opts) -> Opts.
+
 the_database_defaults_to_the_user_test() ->
     {Server, {ok, Conn}} = connects([?READY], #{}),
     ok = minato_conn:close(Conn),

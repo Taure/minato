@@ -52,7 +52,8 @@ Skips when no server answers.
     a_value_that_will_not_decode_is_read_past/1,
     a_value_that_will_not_decode_in_a_simple_query_is_read_past/1,
     a_value_that_will_not_decode_keeps_the_transaction/1,
-    a_notification_waiting_on_the_connection_does_not_stop_a_statement/1
+    a_notification_waiting_on_the_connection_does_not_stop_a_statement/1,
+    named_columns_decode_in_microseconds_on_every_path/1
 ]).
 
 -define(TIMEOUT, 10000).
@@ -92,7 +93,8 @@ all() ->
         a_value_that_will_not_decode_is_read_past,
         a_value_that_will_not_decode_in_a_simple_query_is_read_past,
         a_value_that_will_not_decode_keeps_the_transaction,
-        a_notification_waiting_on_the_connection_does_not_stop_a_statement
+        a_notification_waiting_on_the_connection_does_not_stop_a_statement,
+        named_columns_decode_in_microseconds_on_every_path
     ].
 
 -spec init_per_suite([{atom(), term()}]) -> [{atom(), term()}] | {skip, term()}.
@@ -125,6 +127,34 @@ init_per_testcase(_Case, Config) ->
 -spec end_per_testcase(atom(), [{atom(), term()}]) -> ok.
 end_per_testcase(_Case, Config) ->
     minato_conn:close(conn(Config)).
+
+-spec named_columns_decode_in_microseconds_on_every_path([{atom(), term()}]) -> ok.
+named_columns_decode_in_microseconds_on_every_path(Config) ->
+    Sql =
+        ~"SELECT '2026-12-19 08:00:00.123456+00'::timestamptz AS exact, '2026-12-19 08:00:00.123456+00'::timestamptz AS seen",
+    Opts = #{microsecond_columns => [~"exact"]},
+    Row = {1797667200123456, {{2026, 12, 19}, {8, 0, 0}}},
+    {ok, Unnamed, C1} = minato_query:query(conn(Config), Sql, [], Opts),
+    ?assertEqual([Row], maps:get(rows, Unnamed)),
+    {ok, Cached, C2} = minato_query:cached(C1, Sql, [], #{}),
+    ?assertEqual(
+        [{{{2026, 12, 19}, {8, 0, 0}}, {{2026, 12, 19}, {8, 0, 0}}}], maps:get(rows, Cached)
+    ),
+    {ok, Again, C3} = minato_query:cached(C2, Sql, [], Opts),
+    ?assertEqual([Row], maps:get(rows, Again)),
+    {ok, Statement, C4} = minato_query:prepare(C3, ~"exact_named", Sql),
+    {ok, Prepared, C5} = minato_query:execute(C4, Statement, [], Opts),
+    ?assertEqual([Row], maps:get(rows, Prepared)),
+    {ok, [Simple], C6} = minato_query:simple(C5, Sql, Opts),
+    ?assertEqual([Row], maps:get(rows, Simple)),
+    Other = <<Sql/binary, " ">>,
+    {ok, First, C7} = minato_query:cached(C6, Other, [], Opts),
+    ?assertEqual([Row], maps:get(rows, First)),
+    {ok, Plain, _Conn} = minato_query:cached(C7, Other, [], #{}),
+    ?assertEqual(
+        [{{{2026, 12, 19}, {8, 0, 0}}, {{2026, 12, 19}, {8, 0, 0}}}], maps:get(rows, Plain)
+    ),
+    ok.
 
 -spec a_second_statement_is_not_decoded_with_the_first_ones_plan([{atom(), term()}]) -> ok.
 a_second_statement_is_not_decoded_with_the_first_ones_plan(Config) ->

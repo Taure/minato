@@ -61,6 +61,8 @@ you want the document parsed at all. Use OTP's `json` module, or anything else.
 **`timestamptz` loses sub-second precision by default**, because
 `{{Y,M,D},{H,Mi,S}}` has nowhere to put it. `datetime_format => microseconds`
 gives an integer count from the Unix epoch instead, which is lossless.
+`microsecond_columns => [~"occurred_at"]` does the same for the named columns
+only and leaves every other one a tuple.
 
 **`uuid` is the readable form by default.** `uuid_format => binary` gives the
 raw 16 bytes, which is what you want if you are hashing or comparing them in

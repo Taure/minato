@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Upgrading
+
+- **A decode option with a value minato does not know is refused.** Before,
+  an unknown `uuid_format`, `datetime_format`, `numeric_format` or flag value
+  was ignored and the default used. Now `minato:query/4` and `minato:simple/3`
+  return `{error, {minato_query, #{reason := {invalid_option, Key}}}}` before
+  anything is sent, and the connection goes back to the pool. An options
+  argument that is not a map is refused the same way, with `Key` `opts`.
+- **`frame_opts` takes only `max_message_length`,** an integer of at least 4.
+  Any other key or shape fails `minato_conn:validate/1` at connect time.
+
 ## [2.0.1] - 2026-12-07
 
 ### Documentation

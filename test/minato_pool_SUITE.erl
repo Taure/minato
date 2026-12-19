@@ -20,6 +20,7 @@ Skips when no server answers.
 -export([checkout_stopped/4]).
 -export([
     a_query_runs_through_the_pool/1,
+    named_columns_decode_in_microseconds_through_the_pool/1,
     a_failing_statement_does_not_cost_the_connection/1,
     a_connection_is_kept_until_max_idle_has_passed/1,
     a_pool_upgraded_in_place_still_closes_what_nobody_wants/1,
@@ -86,6 +87,7 @@ Skips when no server answers.
 all() ->
     [
         a_query_runs_through_the_pool,
+        named_columns_decode_in_microseconds_through_the_pool,
         a_failing_statement_does_not_cost_the_connection,
         a_transaction_holds_one_connection,
         a_rolled_back_transaction_reports_its_reason,
@@ -265,6 +267,33 @@ end_per_testcase(_Case, _Config) ->
 -spec a_query_runs_through_the_pool([{atom(), term()}]) -> ok.
 a_query_runs_through_the_pool(_Config) ->
     ?assertMatch({ok, #{rows := [{42}]}}, minato:query(?POOL, ~"SELECT $1::int4", [42])).
+
+-spec named_columns_decode_in_microseconds_through_the_pool([{atom(), term()}]) -> ok.
+named_columns_decode_in_microseconds_through_the_pool(_Config) ->
+    Sql = ~"SELECT '2026-12-19 08:00:00.5+00'::timestamptz AS exact, now() AS seen",
+    Opts = #{microsecond_columns => [~"exact"]},
+    ?assertMatch(
+        {ok, #{rows := [{1797667200500000, {{_, _, _}, {_, _, _}}}]}},
+        minato:query(?POOL, Sql, [], Opts)
+    ),
+    ?assertMatch(
+        {ok, [#{rows := [{1797667200500000, {{_, _, _}, {_, _, _}}}]}]},
+        minato:simple(?POOL, Sql, Opts)
+    ),
+    ?assertError(
+        {minato_query, #{reason := {invalid_option, microsecond_columns}}},
+        minato:query(?POOL, Sql, [], bad_options(#{microsecond_columns => ~"exact"}))
+    ),
+    ?assertError(
+        {minato_query, #{reason := {invalid_option, return_rows_as_maps}}},
+        minato:simple(?POOL, Sql, bad_options(#{return_rows_as_maps => 'maybe'}))
+    ),
+    ?assertMatch(#{disconnects := 0}, minato:stats(?POOL)).
+
+%% Options the type forbids, refused at run time too.
+-spec bad_options(map()) -> dynamic().
+bad_options(Opts) ->
+    Opts.
 
 -spec a_failing_statement_does_not_cost_the_connection([{atom(), term()}]) -> ok.
 a_failing_statement_does_not_cost_the_connection(_Config) ->
