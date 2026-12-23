@@ -10,11 +10,6 @@ on:
       - '.gitignore'
   pull_request:
     branches: [main, next]
-    paths-ignore:
-      - '**.md'
-      - 'guides/**'
-      - 'LICENSE'
-      - '.gitignore'
 
   # paths-ignore means a docs-only stretch produces no CI run at all, so a
   # dependency moving underneath a pin goes unnoticed. A weekly run catches
@@ -28,13 +23,13 @@ concurrency:
 
 jobs:
   ci:
-    uses: Taure/erlang-ci/.github/workflows/ci.yml@v2.11.0
+    uses: Taure/erlang-ci/.github/workflows/ci.yml@v2.13.1
     permissions:
       contents: write
       pull-requests: write
     with:
       version-file: '.tool-versions'
-      otp-matrix: '["28", "29"]'
+      otp-matrix: '["28", "29.2.1"]'
       enable-ct: true
       # Diff-scoped: only lines a PR changes are mutated, so this gates
       # new code without a retroactive sweep of every existing test.
@@ -125,14 +120,14 @@ jobs:
   release:
     needs: [ci, postgres, scored]
     if: ${{ github.event_name == 'push' }}
-    uses: Taure/erlang-ci/.github/workflows/release.yml@v2.11.0
+    uses: Taure/erlang-ci/.github/workflows/release.yml@v2.13.1
     permissions:
       contents: write
 
   hex-publish:
     needs: release
     if: needs.release.outputs.released == 'true'
-    uses: Taure/erlang-ci/.github/workflows/hex-publish.yml@v2.11.0
+    uses: Taure/erlang-ci/.github/workflows/hex-publish.yml@v2.13.1
     permissions:
       contents: read
       id-token: write
@@ -142,7 +137,7 @@ jobs:
   hex-provenance:
     needs: [release, hex-publish]
     if: needs.release.outputs.released == 'true'
-    uses: Taure/erlang-ci/.github/workflows/hex-provenance.yml@v2.11.0
+    uses: Taure/erlang-ci/.github/workflows/hex-provenance.yml@v2.13.1
     permissions:
       contents: read
       id-token: write
