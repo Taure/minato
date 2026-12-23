@@ -174,9 +174,10 @@ What to tell the server about channel binding, in the gs2 header.
 Build the `client-first-message` and the state the rest of the exchange needs.
 
 ```erlang
-1> {Message, _Client} = minato_scram:client_first(~"minato", #{}),
-1> iolist_to_binary(Message).
-<<"n,,n=minato,r=ZU1VevH/T4oYMaHeqfcBbLlQCqZ3APDo">>
+1> {Message, _Client} = minato_scram:client_first(~"minato", #{}).
+2> <<"n,,n=minato,r=", Nonce/binary>> = iolist_to_binary(Message).
+3> byte_size(Nonce).
+32
 ```
 
 The nonce is 24 bytes of `crypto:strong_rand_bytes/1`, base64 encoded, which is
@@ -229,9 +230,12 @@ cbind_input(Binding) -> gs2_header(Binding).
 Read the `server-first-message` and answer it with the `client-final-message`.
 
 ```erlang
-1> {Message, _Check} = minato_scram:client_final(ServerFirst, ~"pencil", Client),
-1> iolist_to_binary(Message).
-<<"c=biws,r=...,p=...">>
+1> {First, Client} = minato_scram:client_first(~"minato", #{}).
+2> <<"n,,n=minato,r=", Nonce/binary>> = iolist_to_binary(First).
+3> ServerFirst = <<"r=", Nonce/binary, "3rfcNHYJY1ZVvWVs7j,s=QSXCR+Q6sek8bf92,i=4096">>.
+4> {Message, _Check} = minato_scram:client_final(ServerFirst, ~"pencil", Client).
+5> <<"c=biws,r=", Nonce:32/binary, "3rfcNHYJY1ZVvWVs7j,p=", _Proof/binary>> =
+     iolist_to_binary(Message).
 ```
 
 Raises `error({minato_scram, t:report/0})` when the server nonce does not extend
