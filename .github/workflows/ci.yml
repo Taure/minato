@@ -43,9 +43,6 @@ jobs:
       enable-coverage: true
       enable-elp-lint: true
       enable-elp-eqwalize: true
-      # The release these two jobs have been running. erlang-ci now defaults to
-      # a later one, built against a newer OTP 28 than .tool-versions pins.
-      elp-version: '2026-02-27'
       enable-sbom: false
       enable-sbom-scan: false
       enable-dependency-submission: true
