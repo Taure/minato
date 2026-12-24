@@ -66,6 +66,7 @@ statements inside a transaction have to run on that one.
 
 -export_type([pool/0, answer/1]).
 
+-doc "An open connection, `t:minato_conn:conn/0`.".
 -type conn() :: minato_conn:conn().
 
 -doc """
