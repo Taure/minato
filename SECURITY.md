@@ -4,8 +4,8 @@
 
 | version | fixes |
 | --- | --- |
-| the latest `1.x` release | yes |
-| anything older | no; upgrade within `1.x`, which keeps the API |
+| the latest `2.x` release | yes |
+| anything older | no; upgrade within `2.x`, which keeps the API |
 
 A fix is released as a new patch version and the versions it replaces are
 retired on Hex with a pointer to it.
