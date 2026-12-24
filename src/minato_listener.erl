@@ -180,6 +180,7 @@ format_status(Status) ->
 
 %% Options can come from the environment, so anything reaches here. The reason
 %% never carries the options: they hold the password.
+-doc false.
 -spec init({name(), dynamic()}) ->
     {ok, #state{}} | {stop, invalid_connection | {invalid_option, atom()}}.
 %% A crash report prints the mailbox as it is, without `format_status/1`, and a
@@ -212,6 +213,7 @@ starting(_Name, _Opts) ->
     | {unlisten, binary(), pid()}
     | channels.
 
+-doc false.
 -spec handle_call(request(), gen_server:from(), #state{}) -> {reply, term(), #state{}}.
 handle_call({listen, Channel, Pid}, _From, State) ->
     subscribe(State, Channel, Pid);
@@ -222,6 +224,7 @@ handle_call(channels, _From, #state{channels = Channels} = State) ->
 handle_call(Message, _From, State) ->
     {reply, {error, {unknown_call, Message}}, State}.
 
+-doc false.
 -spec handle_cast(term(), #state{}) -> {noreply, #state{}}.
 handle_cast(_Message, State) ->
     {noreply, State}.
@@ -233,6 +236,7 @@ handle_cast(_Message, State) ->
     | {tcp_closed | ssl_closed, term()}
     | {tcp_error | ssl_error, term(), term()}.
 
+-doc false.
 -spec handle_info(info(), #state{}) -> {noreply, #state{}}.
 handle_info(reconnect, #state{conn = undefined} = State) ->
     {noreply, connect(State#state{retrying = false})};
@@ -254,6 +258,7 @@ handle_info(Message, #state{conn = Conn} = State) ->
         error:{minato_protocol, #{reason := _Reason}} -> {noreply, dropped(State)}
     end.
 
+-doc false.
 -spec terminate(term(), #state{}) -> ok.
 terminate(_Reason, #state{conn = undefined}) ->
     ok;

@@ -67,6 +67,7 @@ Neither `COMMIT` nor `ROLLBACK` is attempted for it.
 
 -export_type([error/0, outcome/0]).
 
+-doc "An open connection, `t:minato_conn:conn/0`.".
 -type conn() :: minato_conn:conn().
 
 -doc """

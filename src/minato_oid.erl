@@ -21,6 +21,7 @@ code, so `oid/1` has no such escape and raises on a name that does not exist.
     names/0
 ]).
 
+-doc "A PostgreSQL type OID.".
 -type oid() :: non_neg_integer().
 -doc "The name minato uses for a built-in PostgreSQL type.".
 -type name() ::

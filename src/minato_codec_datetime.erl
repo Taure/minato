@@ -148,6 +148,11 @@ numbering.
 
 Exported because `m:minato_codec_datetime` owns the calendar arithmetic that
 `date` and the timestamp types share.
+
+```erlang
+1> minato_codec_datetime:days_from_civil(2000, 1, 1).
+10957
+```
 """.
 -spec days_from_civil(integer(), integer(), integer()) -> integer().
 days_from_civil(Year, Month, Day) ->
@@ -158,7 +163,16 @@ days_from_civil(Year, Month, Day) ->
     DayOfEra = YearOfEra * 365 + YearOfEra div 4 - YearOfEra div 100 + DayOfYear,
     Era * 146097 + DayOfEra - 719468.
 
--doc "The proleptic Gregorian date that is the given number of days from 1970-01-01.".
+-doc """
+The proleptic Gregorian date that is the given number of days from 1970-01-01.
+
+```erlang
+1> minato_codec_datetime:civil_from_days(10957).
+{2000,1,1}
+2> minato_codec_datetime:civil_from_days(-1).
+{1969,12,31}
+```
+""".
 -spec civil_from_days(integer()) -> {integer(), integer(), integer()}.
 civil_from_days(Days) ->
     Z = Days + 719468,

@@ -123,6 +123,7 @@ is a bug in the caller rather than a condition to branch on.
 
 -export_type([statement/0, error/0, report/0]).
 
+-doc "An open connection, `t:minato_conn:conn/0`.".
 -type conn() :: minato_conn:conn().
 
 -doc """
@@ -168,6 +169,7 @@ as soon as it was sent.
 }.
 
 -export_type([opts/0]).
+-doc "The result of one statement, `t:minato_protocol:result/0`.".
 -type result() :: minato_protocol:result().
 
 -doc "`simple/3` with the default decoding options.".

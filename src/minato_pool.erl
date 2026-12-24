@@ -431,6 +431,7 @@ warned(Name, Why) ->
 %% connection that went away, which the borrower finds out about anyway.
 -type cleared() :: {ok, minato_conn:conn()} | {refused, term()} | {lost, term()}.
 
+-doc "One answer a connection's reset is expected to give: a command tag, or the row carrying its nonce.".
 -type expected() :: minato_protocol:tag() | {row, binary()}.
 
 %% Reads the answer to the reset the pool sent when the connection came back.
@@ -664,6 +665,7 @@ options() ->
 
 %% Options can come from the environment, so anything reaches here. No reason
 %% carries the options themselves: they hold the password.
+-doc false.
 -spec init({name(), dynamic()}) -> {ok, #state{}} | {stop, refused()}.
 %% A crash report prints the mailbox as it is, without `format_status/1`, and a
 %% connection queued there holds the SQL of its statements and its cancel key.
@@ -759,6 +761,7 @@ format_status(Status) ->
 
 -type request() :: {checkout, integer() | infinity} | stats | {give_away, pid(), pid()}.
 
+-doc false.
 -spec handle_call(request(), gen_server:from(), #state{}) ->
     {reply, term(), #state{}} | {noreply, #state{}}.
 %% A caller stops waiting for its answer a while after its deadline, so a
@@ -780,6 +783,7 @@ handle_call(stats, _From, State) ->
 handle_call(Message, _From, State) ->
     {reply, {error, {unknown_call, Message}}, State}.
 
+-doc false.
 -spec handle_cast(cast(), #state{}) -> {noreply, #state{}}.
 handle_cast({checkin, Pid, Conn}, State) ->
     {noreply, returned(State, Pid, Conn)};
@@ -806,6 +810,7 @@ answered_gave_up({From, _Pid, Monitor, _Deadline}) ->
     true = erlang:demonitor(Monitor, [flush]),
     gen_server:reply(From, {error, checkout_timeout}).
 
+-doc false.
 -spec handle_info(info(), #state{}) -> {noreply, #state{}}.
 handle_info({connected, Conn}, #state{connecting = Connecting} = State) ->
     ok = minato_telemetry:event([minato, connection, opened], #{pool => State#state.name}),
@@ -896,11 +901,13 @@ down(_Reason) -> crashed.
 %% this one stamped it in milliseconds rather than microseconds. Either way the
 %% stamps are made now on a code change: a connection then rests and ages from
 %% the upgrade, which costs one `max_idle` at most and reads no unit wrongly.
+-doc false.
 -spec code_change(term(), #state{}, term()) -> {ok, #state{}}.
 code_change(_OldVsn, #state{idle = Idle} = State, _Extra) ->
     Now = erlang:monotonic_time(microsecond),
     {ok, State#state{idle = [{Conn, Now, Expected} || {Conn, _Since, Expected} <- Idle]}}.
 
+-doc false.
 -spec terminate(term(), #state{}) -> ok.
 terminate(_Reason, #state{idle = Idle}) ->
     _ = [minato_conn:close_aside(Conn) || {Conn, _Since, _Expected} <- Idle],
