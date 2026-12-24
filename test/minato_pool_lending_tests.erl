@@ -2,6 +2,7 @@
 -moduledoc false.
 
 -include_lib("eunit/include/eunit.hrl").
+-include_lib("proctor/include/wait.hrl").
 
 -define(POOL, minato_pool_lending_tests).
 
@@ -59,7 +60,9 @@ the_floor_is_kept_whatever_its_age_test() ->
 
 %% A pool against a server that answers every reset, with both its connections
 %% given back: the one past `max_idle` is closed, and its server told so, and
-%% the floor kept.
+%% the floor kept. The server reads the `Terminate` from its socket in its own
+%% time, which on a loaded Windows runner can take longer than `received/1`
+%% waits for quiet.
 a_connection_given_back_is_closed_once_max_idle_has_passed_test_() ->
     {timeout, 30, fun() ->
         {Pool, Server} = grown(1),
@@ -67,9 +70,11 @@ a_connection_given_back_is_closed_once_max_idle_has_passed_test_() ->
             timer:sleep(20),
             Pool ! sweep,
             ?assertMatch(#{idle := 1}, minato:stats(?POOL)),
-            ?assertEqual(
-                1, length([terminate || terminate <- minato_backend_server:received(Server)])
-            )
+            Closed = ?wait_match(
+                [_ | _], [terminate || terminate <- minato_backend_server:received(Server, 50)]
+            ),
+            ?assertEqual([terminate], Closed),
+            ?assertEqual([], [terminate || terminate <- minato_backend_server:received(Server)])
         after
             stopped(Server)
         end
