@@ -476,3 +476,28 @@ closed(Server, Tries) ->
 
 kind(Message) when is_atom(Message) -> Message;
 kind(Message) -> element(1, Message).
+
+stats_of_a_pool_that_is_not_running_exits_noproc_test() ->
+    ?assertExit({noproc, _}, minato:stats(minato_tests_no_such_pool, 50)).
+
+stats_waits_only_as_long_as_asked_test() ->
+    Name = minato_tests_silent_pool,
+    Pid = spawn(fun() ->
+        receive
+            stop -> ok
+        end
+    end),
+    true = register(Name, Pid),
+    try
+        {Micros, Exit} = timer:tc(fun() ->
+            try
+                minato:stats(Name, 50)
+            catch
+                exit:Reason -> {'EXIT', Reason}
+            end
+        end),
+        ?assertMatch({'EXIT', {timeout, _}}, Exit),
+        ?assert(Micros < 1000000)
+    after
+        Pid ! stop
+    end.
