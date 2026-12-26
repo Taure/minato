@@ -636,7 +636,7 @@ stop(Name) ->
 -doc "What the pool holds and what it has done, waiting up to 5000 ms. See `stats/2`.".
 -spec stats(name()) -> stats().
 stats(Name) ->
-    stats(Name, ?DEFAULT_CHECKOUT_TIMEOUT).
+    call(Name, stats, ?DEFAULT_CHECKOUT_TIMEOUT).
 
 -doc """
 What the pool holds and what it has done, waiting at most `Timeout`
