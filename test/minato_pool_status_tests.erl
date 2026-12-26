@@ -38,6 +38,7 @@ a_connection_given_back_shows_no_statement_and_no_cancel_key_test_() ->
             Kept = minato_conn:remember(Conn, ~"SELECT 'kept-statement'", statement),
             ok = minato_pool:checkin(?POOL, Kept),
             ?assertMatch(#{idle := 1}, minato:stats(?POOL)),
+            ?assertMatch(#{idle := 1}, minato_pool:stats(?POOL, 1000)),
             {status, _Server, _Module, [_Dictionary, _Sys, _Parent, _Debug, Formatted]} =
                 sys:get_status(?POOL),
             Status = lists:flatten(io_lib:format("~p", [Formatted])),
@@ -87,3 +88,25 @@ pool() ->
 
 script() ->
     [?READY | lists:duplicate(8, {reply, {minato_pool_growth_tests, answered}})].
+
+stats_waits_only_as_long_as_asked_test() ->
+    Name = minato_pool_status_tests_silent,
+    Pid = spawn(fun() ->
+        receive
+            stop -> ok
+        end
+    end),
+    true = register(Name, Pid),
+    try
+        {Micros, Exit} = timer:tc(fun() ->
+            try
+                minato_pool:stats(Name, 50)
+            catch
+                exit:Reason -> {'EXIT', Reason}
+            end
+        end),
+        ?assertMatch({'EXIT', {timeout, _}}, Exit),
+        ?assert(Micros < 1000000)
+    after
+        Pid ! stop
+    end.

@@ -112,7 +112,8 @@ connection's `timeout` unless `socket_options` says otherwise.
     give_away/3,
     discard/2,
     stop/1,
-    stats/1
+    stats/1,
+    stats/2
 ]).
 -export([
     init/1,
@@ -632,10 +633,22 @@ discard(Name, Conn) ->
 stop(Name) ->
     gen_server:stop(Name).
 
--doc "What the pool holds and what it has done.".
+-doc "What the pool holds and what it has done, waiting up to 5000 ms. See `stats/2`.".
 -spec stats(name()) -> stats().
 stats(Name) ->
-    call(Name, stats, ?DEFAULT_CHECKOUT_TIMEOUT).
+    stats(Name, ?DEFAULT_CHECKOUT_TIMEOUT).
+
+-doc """
+What the pool holds and what it has done, waiting at most `Timeout`
+milliseconds for the pool to answer.
+
+The call exits like `gen_server:call/3`: with `{timeout, _}` when the pool does
+not answer in time and `{noproc, _}` when it is not running. A health check can
+pass a short timeout and treat either exit as an unknown pool state.
+""".
+-spec stats(name(), timeout()) -> stats().
+stats(Name, Timeout) ->
+    call(Name, stats, Timeout).
 
 -spec call(name(), term(), timeout()) -> dynamic().
 call(Name, Message, Timeout) ->

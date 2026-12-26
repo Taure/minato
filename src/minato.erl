@@ -55,7 +55,8 @@ statements inside a transaction have to run on that one.
     give_away/3,
     health/1,
     health/2,
-    stats/1
+    stats/1,
+    stats/2
 ]).
 
 -doc "A pool name, as given to `start_pool/2` or declared in the environment.".
@@ -275,10 +276,19 @@ restored(Pool, Conn, Read, Answer) ->
     ok = minato_pool:checkin(Pool, minato_conn:with_timeout(Read, minato_conn:timeout(Conn))),
     Answer.
 
--doc "What the pool holds and what it has done.".
+-doc "What the pool holds and what it has done, waiting up to 5000 ms. See `stats/2`.".
 -spec stats(pool()) -> minato_pool:stats().
 stats(Pool) ->
     minato_pool:stats(Pool).
+
+-doc """
+What the pool holds and what it has done, waiting at most `Timeout`
+milliseconds. Exits like `gen_server:call/3` on a timeout or a pool that is not
+running; see `minato_pool:stats/2`.
+""".
+-spec stats(pool(), timeout()) -> minato_pool:stats().
+stats(Pool, Timeout) ->
+    minato_pool:stats(Pool, Timeout).
 
 %%----------------------------------------------------------------------
 %% Borrowing
